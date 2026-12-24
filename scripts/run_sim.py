@@ -3,7 +3,7 @@
 
 用法：
     python scripts/run_sim.py --date 2023-12-01
-    python scripts/run_sim.py --date 2023-12-01 --model qwen4-35b-a3b-gsq-rco-q3_k --capital 10000
+    python scripts/run_sim.py --date 2023-12-01 --model gpt-4o-mini --capital 10000
 
 产物（默认 runs/<date>_<model>/）：
     decisions.jsonl  每根 K 线的上下文、原始回复、解析后的决策、环境反馈、耗时与 token

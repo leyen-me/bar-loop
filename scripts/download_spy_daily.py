@@ -1,37 +1,35 @@
 # -*- coding: utf-8 -*-
 """下载 SPY 日线（常规时段）到 data/SPY_daily.csv，用作模拟盘的“前几个交易日”背景。
 
+凭证读取 LONGPORT_APP_KEY / LONGPORT_APP_SECRET / LONGPORT_ACCESS_TOKEN
+（可写在项目根目录 .env 中）；网络代理请自行设置 HTTPS_PROXY / HTTP_PROXY。
+
 用法：python scripts/download_spy_daily.py [--start 2020-01-01]
 """
 import argparse
 import csv
 import datetime as dt
 import os
-import socket
+import sys
 import time
 
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, PROJECT_ROOT)
+
+from sim.config import load_dotenv  # noqa: E402
+
+load_dotenv()
+
 # ---- 长桥环境（与 download_spy_1m.py 相同；已设置的环境变量优先）----
-def _port_open(host, port):
-    try:
-        with socket.create_connection((host, port), timeout=0.5):
-            return True
-    except OSError:
-        return False
-
-
 for _k, _v in {
     "LONGPORT_HTTP_URL": "https://openapi.longportapp.com",
     "LONGPORT_QUOTE_WS_URL": "wss://openapi-quote.longportapp.com/v2",
     "LONGPORT_TRADE_WS_URL": "wss://openapi-trade.longportapp.com/v2",
 }.items():
     os.environ.setdefault(_k, _v)
-if not os.environ.get("HTTPS_PROXY") and _port_open("127.0.0.1", 7897):
-    os.environ["HTTPS_PROXY"] = "http://127.0.0.1:7897"
-os.environ.pop("NO_PROXY", None)
 
 from longport.openapi import AdjustType, Config, Period, QuoteContext, TradeSessions  # noqa: E402
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(PROJECT_ROOT, "data", "SPY_daily.csv")
 
 

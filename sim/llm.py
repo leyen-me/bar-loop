@@ -1,7 +1,16 @@
 # -*- coding: utf-8 -*-
-"""OpenAI 兼容的 chat/completions 客户端（仅标准库），配置默认读取 opencode.json 的 llama provider。
+"""OpenAI-compatible chat/completions client (stdlib only).
 
-优先级：显式参数 > 环境变量 SIM_LLM_BASE_URL / SIM_LLM_API_KEY / SIM_LLM_MODEL > ~/.config/opencode/opencode.json
+Configuration comes from environment variables (a local `.env` file at the
+project root is loaded automatically if present):
+
+    SIM_LLM_BASE_URL   API base URL (default: https://api.openai.com/v1)
+                       also falls back to OPENAI_BASE_URL
+    SIM_LLM_API_KEY    API key (optional for local servers)
+                       also falls back to OPENAI_API_KEY
+    SIM_LLM_MODEL      model id (default: gpt-4o-mini)
+    SIM_LLM_PROVIDER   provider label used in run names / "provider/model" specs
+    SIM_CONTEXT_LIMIT  context window in tokens (default: 128000)
 """
 import json
 import os
@@ -9,50 +18,52 @@ import time
 import urllib.error
 import urllib.request
 
-OPENCODE_CONFIG = os.path.join(os.path.expanduser("~"), ".config", "opencode", "opencode.json")
-DEFAULT_PROVIDER = "llama"
-DEFAULT_MODEL = "qwen4-35b-a3b-gsq-rco-q3_k"
+from .config import load_dotenv
+
+load_dotenv()
+
+DEFAULT_MODEL = "gpt-4o-mini"
+DEFAULT_PROVIDER = "openai"
+DEFAULT_BASE_URL = "https://api.openai.com/v1"
+DEFAULT_CONTEXT_LIMIT = 128000
+
+
+def _env(*names, default=None):
+    """First non-empty environment variable among *names*."""
+    for name in names:
+        value = os.environ.get(name)
+        if value:
+            return value
+    return default
 
 
 def resolve_endpoint(model=None):
-    """返回 (base_url, api_key, provider, model_id)。模型可写成 'provider/model' 或裸模型名。"""
-    providers = {}
-    if os.path.exists(OPENCODE_CONFIG):
-        with open(OPENCODE_CONFIG, encoding="utf-8") as f:
-            providers = json.load(f).get("providers", {})
+    """Return (base_url, api_key, provider, model_id).
 
-    model = model or os.environ.get("SIM_LLM_MODEL") or DEFAULT_MODEL
-    provider = DEFAULT_PROVIDER
-    if "/" in model:
-        p, m = model.split("/", 1)
-        if p in providers:
-            provider, model = p, m
-
-    settings = providers.get(provider, {}).get("settings", {})
-    base_url = os.environ.get("SIM_LLM_BASE_URL") or settings.get("baseURL")
-    api_key = os.environ.get("SIM_LLM_API_KEY") or settings.get("apiKey")
-    if not base_url:
-        raise RuntimeError(f"找不到 provider {provider!r} 的 baseURL，请在 opencode.json 配置或设置 SIM_LLM_BASE_URL")
-    return base_url.rstrip("/"), api_key or "", provider, model
+    *model* may be "provider/model" where the prefix matches SIM_LLM_PROVIDER
+    (or DEFAULT_PROVIDER); the prefix is then stripped. Slashes in other model
+    ids (e.g. "meta-llama/Llama-3") are kept as part of the model id.
+    """
+    provider = _env("SIM_LLM_PROVIDER", default=DEFAULT_PROVIDER)
+    model_id = model or _env("SIM_LLM_MODEL", default=DEFAULT_MODEL)
+    if "/" in model_id:
+        prefix, rest = model_id.split("/", 1)
+        if prefix == provider:
+            model_id = rest
+    base_url = _env("SIM_LLM_BASE_URL", "OPENAI_BASE_URL", default=DEFAULT_BASE_URL)
+    api_key = _env("SIM_LLM_API_KEY", "OPENAI_API_KEY", default="")
+    return base_url.rstrip("/"), api_key, provider, model_id
 
 
 def resolve_context_limit(provider=None, model=None):
-    """上下文窗口大小（tokens）：环境变量 SIM_CONTEXT_LIMIT > opencode.json 的 models.<id>.limit.context > 1,048,576。"""
-    if os.environ.get("SIM_CONTEXT_LIMIT"):
+    """Context window size in tokens: SIM_CONTEXT_LIMIT > DEFAULT_CONTEXT_LIMIT."""
+    value = _env("SIM_CONTEXT_LIMIT")
+    if value:
         try:
-            return int(os.environ["SIM_CONTEXT_LIMIT"])
+            return int(value)
         except ValueError:
             pass
-    try:
-        with open(OPENCODE_CONFIG, encoding="utf-8") as f:
-            cfg = json.load(f)
-        p = cfg.get("providers", {}).get(provider or DEFAULT_PROVIDER, {})
-        c = ((p.get("models") or {}).get(model or "", {}).get("limit") or {}).get("context")
-        if c:
-            return int(c)
-    except Exception:
-        pass
-    return 1048576
+    return DEFAULT_CONTEXT_LIMIT
 
 
 class LLMClient:

@@ -2,7 +2,7 @@
 """用已保存的模拟盘产物重新生成收盘复盘 summary.md（不重跑交易，不影响已有结果）。
 
 用法：
-    python scripts/write_summary.py --run runs/2023-12-01_3m_qwen4-35b-a3b-gsq-rco-q3_k
+    python scripts/write_summary.py --run runs/2023-12-01_3m_gpt-4o-mini_agent
     python scripts/write_summary.py --run runs/xxx --max-tokens 8192
 """
 import argparse

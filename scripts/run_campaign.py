@@ -1,22 +1,23 @@
 # -*- coding: utf-8 -*-
-"""多日经验回灌战役（v2 tool-call agent）：逐交易日推进，经验跨日累计。
+"""多日策略修订战役（v2 tool-call agent）：逐交易日推进，策略跨日演化。
 
 流程：
   for 每个交易日（从 --start 起，跳过周末/休市，由本地数据日期决定）:
       for attempt = 1 .. --max-attempts:
-          注入累计经验 experience.md 跑一轮 run_agent.py → 复盘 → 提炼教训并与累计经验合并（≤12 条分组）
-          达标（空仓 或 胜率≥65% 且 盈亏比≥1.5）→ 进入下一交易日
-      用满 --max-attempts 仍未达标 → 记录后进入下一交易日（经验继续保留）
+          注入当前策略 experience.md 跑一轮 run_agent.py → 收盘复盘 → 修订出下一版完整策略
+          达标（空仓 或 胜率≥--min-win-rate 且 盈亏比≥--min-payoff）→ 进入下一交易日
+      用满 --max-attempts 仍未达标 → 记录后进入下一交易日（策略继续带到下一天）
 
 产物：
   runs/<date>_<tf>m_<model>_agent_aNN/        每次尝试的完整产物（看板可直接选看）
   runs/_campaign_<tf>m_<model>_agent/
-      experience.md               当前累计经验（跨日、注入下一轮）
-      lessons_<date>_aNN.md       每次尝试提炼的教训
+      experience.md               当前策略（跨日、注入下一轮）
+      lessons_<date>_aNN.md       每次尝试修订出的策略版本
       progress.json               每个交易日每次尝试的指标与是否达标
       campaign_summary.md         进度总表
 """
 import argparse
+import datetime as dt
 import json
 import os
 import re
@@ -129,7 +130,8 @@ def main():
         progress = {
             "settings": {"start": args.start, "days": args.days, "timeframe": tf, "model": model_id,
                          "capital": args.capital, "max_attempts_per_day": args.max_attempts,
-                         "min_win_rate": args.min_win_rate, "min_payoff": args.min_payoff},
+                         "min_win_rate": args.min_win_rate, "min_payoff": args.min_payoff,
+                         "lessons_style": args.lessons_style},
             "order": dates, "days": {},
         }
     print(f"=== 多日战役 | 交易日 {dates[0]} .. {dates[-1]}（{len(dates)} 天）| {tf}m | {provider}/{model_id} | "
@@ -144,7 +146,7 @@ def main():
         day = progress["days"].setdefault(date, {"date": date, "attempts": [], "passed": False, "exhausted": False})
         if day["passed"] or day["exhausted"]:
             continue
-        print(f"\n########## {date}（{['周一','周二','周三','周四','周五','周六','周日'][__import__('datetime').date.fromisoformat(date).weekday()]}）开始 ##########", flush=True)
+        print(f"\n########## {date}（{['周一','周二','周三','周四','周五','周六','周日'][dt.date.fromisoformat(date).weekday()]}）开始 ##########", flush=True)
         k = len(day["attempts"]) + 1
         while k <= args.max_attempts:
             attempt_dir = os.path.join(PROJECT_ROOT, "runs", f"{date}_{tf}m_{model_id}_agent_a{k:02d}")

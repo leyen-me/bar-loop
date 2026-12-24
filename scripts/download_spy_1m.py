@@ -3,35 +3,31 @@
 
 - 仅盘中（美东 09:30-15:59，TradeSessions.Intraday），不含盘前盘后。
 - 长桥 1 分钟 K 线最早只到 2023-12-01，更早会报 301600。
-- 自动处理长桥环境（国际站地址 / 本机代理），可被已有环境变量覆盖。
+- 凭证读取 LONGPORT_APP_KEY / LONGPORT_APP_SECRET / LONGPORT_ACCESS_TOKEN
+  （可写在项目根目录 .env 中）；网络代理请自行设置 HTTPS_PROXY / HTTP_PROXY。
 """
 import csv
 import datetime as dt
 import os
-import socket
 import sys
 import time
 from zoneinfo import ZoneInfo
 
-# ---- 环境准备：必须在创建 Config 之前设置 ----
-def _port_open(host: str, port: int) -> bool:
-    try:
-        with socket.create_connection((host, port), timeout=0.5):
-            return True
-    except OSError:
-        return False
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, PROJECT_ROOT)
 
+from sim.config import load_dotenv  # noqa: E402
 
+load_dotenv()
+
+# ---- 环境准备：必须在导入 / 创建 longport Config 之前设置（已有环境变量优先）----
 GLOBAL_ENDPOINTS = {
     "LONGPORT_HTTP_URL": "https://openapi.longportapp.com",
     "LONGPORT_QUOTE_WS_URL": "wss://openapi-quote.longportapp.com/v2",
     "LONGPORT_TRADE_WS_URL": "wss://openapi-trade.longportapp.com/v2",
 }
-for k, v in GLOBAL_ENDPOINTS.items():
-    os.environ.setdefault(k, v)
-if not os.environ.get("HTTPS_PROXY") and _port_open("127.0.0.1", 7897):
-    os.environ["HTTPS_PROXY"] = "http://127.0.0.1:7897"
-os.environ.pop("NO_PROXY", None)
+for _k, _v in GLOBAL_ENDPOINTS.items():
+    os.environ.setdefault(_k, _v)
 
 from longport.openapi import (  # noqa: E402
     AdjustType,
@@ -46,7 +42,6 @@ START = dt.datetime(2023, 12, 1, tzinfo=dt.timezone.utc)  # 长桥 1 分钟数�
 WINDOW = dt.timedelta(days=2)                             # 2 天窗口 <= 780 根，低于单次 1000 根上限
 HK = dt.timezone(dt.timedelta(hours=8))
 ET = ZoneInfo("America/New_York")
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(PROJECT_ROOT, "data")
 OUT = os.path.join(DATA_DIR, "SPY_1m_intraday.csv")
 
