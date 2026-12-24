@@ -29,8 +29,9 @@
   .dot.on{background:var(--green);box-shadow:0 0 8px rgba(34,197,94,.8)}
   .dot.off{background:var(--red)}
   .meta-line{color:var(--muted);font-size:12px;margin-bottom:12px}
-  .kpis{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:10px;margin-bottom:14px}
-  .kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0}
+  .kpis{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:10px;margin-bottom:14px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0;grid-column:span 2}
+  .kpi.w3{grid-column:span 3}
   .kpi .k{color:var(--muted);font-size:12px;white-space:nowrap}
   .kpi .v{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .kpi .s{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -79,8 +80,9 @@
   .md p{margin:6px 0} .md ul{margin:6px 0;padding-left:20px} .md li{margin:3px 0}
   .md code{background:#0a101b;padding:1px 5px;border-radius:4px;color:#7dd3fc}
   .foot{color:var(--dim);font-size:12px;margin-top:8px}
-  @media (max-width:1200px){.kpis{grid-template-columns:repeat(4,minmax(0,1fr))}.grid,.grid2{grid-template-columns:1fr}}
-  @media (max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @media (max-width:1200px){.grid,.grid2{grid-template-columns:1fr}}
+  @media (max-width:1100px){.kpis{grid-template-columns:repeat(6,minmax(0,1fr))}.kpi,.kpi.w3{grid-column:span 3}}
+  @media (max-width:640px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.kpi,.kpi.w3{grid-column:span 1}}
 </style>
 </head>
 <body>
@@ -232,14 +234,21 @@ function render(){
   const fees = m.total_fees != null ? "$"+fmt(m.total_fees) : "—";
   const bh = m.buy_hold_pct != null ? fmtSign(m.buy_hold_pct)+"%" : "—";
   const maxdd = m.max_drawdown_pct != null ? fmt(m.max_drawdown_pct)+"%" : liveMaxDD(bars, state.equity, cap);
+  const ex = extraStats(m, state.trades || [], state.equity || [], state.status, tf, cap);
+  let payoffSub;
+  if (ex.payoff == null) payoffSub = !nTrades ? "暂无平仓交易" : (ex.avgLoss == null ? "无亏损交易" : "无盈利交易");
+  else payoffSub = `均盈 $${fmt(ex.avgWin)} / 均亏 $${fmt(ex.avgLoss)}`;
   $("kpis").innerHTML = `
     <div class="kpi"><div class="k">权益</div><div class="v">$${fmt(eq)}</div><div class="s">初始 $${fmt(cap,0)}</div></div>
     <div class="kpi"><div class="k">净盈亏</div><div class="v ${cls(pnl)}">${fmtSign(pnl)}</div><div class="s ${cls(pnl)}">${fmtSign(pct)}%</div></div>
     <div class="kpi"><div class="k">买入持有基准</div><div class="v">${bh}</div><div class="s">今开买入收盘卖出</div></div>
     <div class="kpi"><div class="k">现金</div><div class="v">$${fmt(state.cash)}</div><div class="s">已实现 ${m.net_pnl!=null?fmtSign(m.net_pnl):"—"}</div></div>
-    <div class="kpi" style="grid-column:span 2"><div class="k">持仓</div><div class="v ${posCls}" style="font-size:15px">${posTxt}</div><div class="s">${esc(posSub)}</div></div>
+    <div class="kpi"><div class="k">持仓</div><div class="v ${posCls}" style="font-size:15px">${posTxt}</div><div class="s" title="${esc(posSub)}">${esc(posSub)}</div></div>
     <div class="kpi"><div class="k">交易 / 胜率</div><div class="v">${nTrades}</div><div class="s">${winRate}</div></div>
-    <div class="kpi"><div class="k">最大回撤 / 手续费</div><div class="v">${maxdd}</div><div class="s">手续费 ${fees}</div></div>`;
+    <div class="kpi w3"><div class="k">盈亏比</div><div class="v">${ex.payoff!=null?fmt(ex.payoff):"—"}</div><div class="s">${payoffSub}</div></div>
+    <div class="kpi w3"><div class="k">夏普率</div><div class="v">${ex.sharpe!=null?fmt(ex.sharpe):"—"}</div><div class="s">年化 · 逐bar收益 · ${ex.bpd} 根/日</div></div>
+    <div class="kpi w3"><div class="k">最大回撤</div><div class="v">${maxdd}</div><div class="s">权益自峰值回落</div></div>
+    <div class="kpi w3"><div class="k">手续费</div><div class="v">${fees}</div><div class="s">每次成交 max($1, $0.005/股)</div></div>`;
 
   $("priceTitle").textContent = `${tf} 分钟 K 线 & 交易标记`;
   $("priceHint").textContent = bars.length ? `共 ${bars.length}${total?"/"+total:""} 根 · 鼠标悬停查看明细` : "";
@@ -261,6 +270,31 @@ function liveMaxDD(bars, eq, cap){
   let peak = cap, dd = 0;
   for (const p of (eq||[])){ if (p.equity==null) continue; peak = Math.max(peak, p.equity); dd = Math.max(dd, (peak-p.equity)/peak); }
   return fmt(dd*100)+"%";
+}
+/* 盈亏比 = 平均盈利 / 平均亏损（按净盈亏）；夏普率 = 年化(逐 bar 权益收益率 mean/std * sqrt(252 * 每日bar数))
+   已收盘的新运行直接取 meta.metrics；运行中或旧版 meta 没有时由前端用现有数据即时计算。 */
+function extraStats(m, trades, eq, status, tf, cap){
+  let avgWin = m.avg_win, avgLoss = m.avg_loss, payoff = m.payoff_ratio, sharpe = m.sharpe_ratio, bpd = m.bars_per_day;
+  if (payoff === undefined || avgWin === undefined){
+    const pnls = trades.map(t => Number(t.net_pnl)).filter(x => !isNaN(x));
+    const wins = pnls.filter(p => p > 0), losses = pnls.filter(p => p <= 0);
+    avgWin = wins.length ? wins.reduce((a,b)=>a+b,0)/wins.length : null;
+    avgLoss = losses.length ? Math.abs(losses.reduce((a,b)=>a+b,0)/losses.length) : null;
+    payoff = (avgWin !== null && avgLoss) ? avgWin/avgLoss : null;
+  }
+  if (!bpd) bpd = (status === "running") ? Math.max(1, Math.round(390 / (tf || 3))) : (eq.length || 1);
+  if (sharpe === undefined){
+    const pts = (eq || []).filter(p => p.equity != null).map(p => p.equity);
+    const seq = [cap, ...pts];
+    const rets = [];
+    for (let i=1;i<seq.length;i++){ if (seq[i-1] > 0) rets.push(seq[i]/seq[i-1]-1); }
+    if (rets.length > 1){
+      const mu = rets.reduce((a,b)=>a+b,0)/rets.length;
+      const sd = Math.sqrt(rets.reduce((a,b)=>a+(b-mu)*(b-mu),0)/(rets.length-1));
+      sharpe = sd > 0 ? mu/sd*Math.sqrt(252*bpd) : null;
+    } else sharpe = null;
+  }
+  return {avgWin, avgLoss, payoff, sharpe, bpd};
 }
 
 /* ---------------- price chart ---------------- */

@@ -15,7 +15,9 @@
 import argparse
 import csv
 import json
+import math
 import os
+import statistics
 import sys
 import time
 
@@ -50,6 +52,21 @@ def compute_metrics(env, equity_rows, bars):
     losses = [p for p in pnls if p <= 0]
     gross_win = sum(wins)
     gross_loss = -sum(losses)
+    avg_win = sum(wins) / len(wins) if wins else None
+    avg_loss = abs(sum(losses) / len(losses)) if losses else None
+    payoff = round(avg_win / avg_loss, 2) if (avg_win is not None and avg_loss) else None
+
+    # 夏普率（年化）：逐 bar 权益收益率 r_t = eq_t/eq_{t-1} - 1，
+    # Sharpe = mean(r)/std(r) * sqrt(252 * 每日 bar 数)，无风险利率取 0，std 为样本标准差。
+    bars_per_day = len(equity_rows)
+    seq = [start_eq] + [r["equity"] for r in equity_rows]
+    rets = [seq[i] / seq[i - 1] - 1 for i in range(1, len(seq)) if seq[i - 1] > 0]
+    sharpe = None
+    if len(rets) > 1:
+        sd = statistics.stdev(rets)
+        if sd > 0:
+            sharpe = round(statistics.mean(rets) / sd * math.sqrt(252 * bars_per_day), 2)
+
     bh = bars[-1]["close"] / bars[0]["open"] - 1
     return {
         "start_equity": round(start_eq, 2),
@@ -62,6 +79,11 @@ def compute_metrics(env, equity_rows, bars):
         "num_losses": len(losses),
         "win_rate_pct": round(len(wins) / len(pnls) * 100, 1) if pnls else None,
         "profit_factor": round(gross_win / gross_loss, 2) if gross_loss > 0 else (None if not wins else "inf"),
+        "avg_win": round(avg_win, 2) if avg_win is not None else None,
+        "avg_loss": round(avg_loss, 2) if avg_loss is not None else None,
+        "payoff_ratio": payoff,
+        "sharpe_ratio": sharpe,
+        "bars_per_day": bars_per_day,
         "total_fees": round(env.total_fees, 2),
         "buy_hold_pct": round(bh * 100, 3),
     }
