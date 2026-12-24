@@ -385,7 +385,7 @@ class Exchange:
             extra = f"，附带止损 {o['attach_sl']} / 止盈 {o['attach_tp']}（成交后生成 OCO 保护单）"
         return True, f"已提交订单#{o['id']}：{self._ord_label(o)}{extra}；{exec_txt}", o["id"]
 
-    def modify_order(self, order_id, price=None, qty=None, bar=None, i=None):
+    def modify_order(self, order_id, price=None, qty=None, stop_loss=None, take_profit=None, bar=None, i=None):
         try:
             order_id = int(order_id)
         except (TypeError, ValueError):
@@ -397,6 +397,8 @@ class Exchange:
             return False, f"订单#{order_id} 当前状态为 {o['status']}，不能修改"
         if o["type"] == "market":
             return False, f"订单#{order_id} 是市价单，下一根开盘直接成交，无法改价（可撤单后重下）"
+        if o["reduce_only"] and (stop_loss is not None or take_profit is not None):
+            return False, "reduce_only 挂单本身就是保护/平仓单，不支持 stop_loss / take_profit 参数（直接改 price）"
         changes = []
         new_price = o["price"]
         if price is not None:
@@ -417,8 +419,32 @@ class Exchange:
             if o["reduce_only"]:
                 if self.pos is None or new_qty > self.pos["qty"]:
                     return False, f"reduce_only qty 不能超过当前持仓 {0 if self.pos is None else self.pos['qty']} 股"
-        if price is None and qty is None:
-            return False, "modify_order 至少给出 price 或 qty"
+        new_sl, new_tp = o.get("attach_sl"), o.get("attach_tp")
+        if stop_loss is not None or take_profit is not None:
+            ref = new_price if new_price is not None else o["price"]
+            try:
+                if stop_loss is not None:
+                    new_sl = float(stop_loss)
+                if take_profit is not None:
+                    new_tp = float(take_profit)
+            except (TypeError, ValueError):
+                return False, "stop_loss / take_profit 必须是数字或 null"
+            if stop_loss is not None:
+                if new_sl <= 0:
+                    return False, "stop_loss 必须为正数"
+                if o["side"] > 0 and new_sl >= ref:
+                    return False, f"做多的 stop_loss {new_sl} 必须低于参考价 {ref}"
+                if o["side"] < 0 and new_sl <= ref:
+                    return False, f"做空的 stop_loss {new_sl} 必须高于参考价 {ref}"
+            if take_profit is not None:
+                if new_tp <= 0:
+                    return False, "take_profit 必须为正数"
+                if o["side"] > 0 and new_tp <= ref:
+                    return False, f"做多的 take_profit {new_tp} 必须高于参考价 {ref}"
+                if o["side"] < 0 and new_tp >= ref:
+                    return False, f"做空的 take_profit {new_tp} 必须低于参考价 {ref}"
+        if price is None and qty is None and stop_loss is None and take_profit is None:
+            return False, "modify_order 至少给出 price、qty、stop_loss 或 take_profit 之一"
         if not o["reduce_only"] and bar is not None:
             new_q = self.signed_qty() + o["side"] * new_qty
             err = self._check_entry_bp(new_q, new_price, bar["close"], exclude_id=o["id"])
@@ -430,6 +456,12 @@ class Exchange:
         if qty is not None and new_qty != o["qty"]:
             o["qty"] = new_qty
             changes.append(f"数量 {new_qty}")
+        if stop_loss is not None and new_sl != o.get("attach_sl"):
+            o["attach_sl"] = new_sl
+            changes.append(f"附带止损 {new_sl}")
+        if take_profit is not None and new_tp != o.get("attach_tp"):
+            o["attach_tp"] = new_tp
+            changes.append(f"附带止盈 {new_tp}")
         if not changes:
             return True, f"订单#{order_id} 参数未变化"
         return True, f"已修改订单#{order_id}：{'，'.join(changes)}（{self._ord_label(o)}）"

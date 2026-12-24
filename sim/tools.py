@@ -104,11 +104,13 @@ TOOL_SCHEMAS = [
         }, "required": ["order_type", "side", "qty", "reason"]}}},
     {"type": "function", "function": {
         "name": "modify_order",
-        "description": "修改未成交的挂单（限价单或止损/止盈单）：可改价格、改数量。",
+        "description": "修改未成交的挂单（限价单或止损/止盈单）：可改价格、数量；开仓挂单还可同时修改成交后附带的 stop_loss / take_profit（无需撤单重下）。",
         "parameters": {"type": "object", "properties": {
             "order_id": {"type": "integer"},
             "price": {"type": "number", "description": "新的限价 / 触发价"},
             "qty": {"type": "integer", "description": "新的股数"},
+            "stop_loss": {"type": "number", "description": "可选，开仓挂单的新附带止损价"},
+            "take_profit": {"type": "number", "description": "可选，开仓挂单的新附带止盈价"},
         }, "required": ["order_id"]}}},
     {"type": "function", "function": {
         "name": "cancel_order",
@@ -173,8 +175,9 @@ class ToolBox:
                                             reduce_only=reduce_only, reason=reason, bar=bar, i=i)
         return ("成功：" if ok else "被拒绝：") + msg
 
-    def tool_modify_order(self, i, bar, order_id=None, price=None, qty=None):
-        ok, msg = self.ex.modify_order(order_id, price=price, qty=qty, bar=bar, i=i)
+    def tool_modify_order(self, i, bar, order_id=None, price=None, qty=None, stop_loss=None, take_profit=None):
+        ok, msg = self.ex.modify_order(order_id, price=price, qty=qty, stop_loss=stop_loss,
+                                        take_profit=take_profit, bar=bar, i=i)
         return ("成功：" if ok else "失败：") + msg
 
     def tool_cancel_order(self, i, bar, order_id=None):

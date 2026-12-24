@@ -304,6 +304,25 @@ class TestExchange(unittest.TestCase):
         self.assertEqual([(o["side"], o["qty"]) for o in ex.working_orders()], [(1, 3), (1, 3)])
         self.assertEqual(ex.orders[5]["cancel_reason"], "原持仓已平")
 
+    def test_modify_entry_attached_protection(self):
+        ex = self.ex
+        ex.place_order("buy", "limit", 10, price=95, stop_loss=90, take_profit=105, bar=FLAT[0], i=0)
+        ok, msg = ex.modify_order(1, price=96, stop_loss=92, take_profit=104, bar=FLAT[1], i=1)
+        self.assertTrue(ok, msg)
+        o = ex.orders[1]
+        self.assertEqual((o["price"], o["attach_sl"], o["attach_tp"]), (96.0, 92.0, 104.0))
+        self.assertIn("附带止损 92.0", msg)
+        ok, msg = ex.modify_order(1, stop_loss=97)  # 做多止损不得高于限价，且失败时不应改动已有字段
+        self.assertFalse(ok)
+        self.assertEqual((ex.orders[1]["price"], ex.orders[1]["attach_sl"]), (96.0, 92.0))
+        ex.process_bar(2, dict(FLAT[2], low=95))
+        self.assertEqual(ex.pos["avg_price"], 96.0)
+        self.assertEqual({o["role"]: o["price"] for o in ex.working_orders(reduce_only=True)},
+                         {"stop_loss": 92.0, "take_profit": 104.0})
+        ok, msg = ex.modify_order(3, stop_loss=91)  # reduce_only 保护单不走附带参数
+        self.assertFalse(ok)
+        self.assertIn("reduce_only", msg)
+
     def test_describe_account(self):
         ex = self.ex
         ex.place_order("buy", "limit", 10, price=95, bar=FLAT[0], i=0)
