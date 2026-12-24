@@ -10,9 +10,20 @@ from unittest.mock import patch
 
 from scripts import run_agent, run_campaign, serve_dashboard
 from sim.prompt_agent import INITIAL_STRATEGY
+from sim.strategy import clean_strategy
 
 
 class AgentLoopTest(unittest.TestCase):
+    def test_clean_strategy_strips_title_and_meta_annotations(self):
+        raw = """**下一轮策略（SPY 模拟盘）**
+
+1. **盘型判定（沿用）**
+开盘后先看结构。
+2. **入场空间校验（本轮唯一修改）**
+满足三条才入场。"""
+        self.assertEqual(clean_strategy(raw),
+                         "1. **盘型判定**\n开盘后先看结构。\n2. **入场空间校验**\n满足三条才入场。")
+
     def test_trim_keeps_active_call_and_its_reply_together(self):
         system = {"role": "system", "content": "fixed"}
         old = [{"role": "user", "content": "x"*1000}, {"role": "assistant", "content": "wait"}]
@@ -73,8 +84,8 @@ class AgentLoopTest(unittest.TestCase):
             self.assertIn("参数必须是 JSON 对象", revisions[0])
             self.assertIn(revision, revisions[1])
             # 策略在系统提示词中（day2 换成修订后的版本）；逐 bar 用户消息只有当前 K 线
-            self.assertIn("【本轮策略】", systems[0])
             self.assertIn(INITIAL_STRATEGY, systems[0])
+            self.assertNotIn("【本轮策略】", systems[0])
             self.assertNotIn(revision, systems[0])
             self.assertIn(revision, systems[1])
             day2 = next((Path(tmp)/"runs").glob(dates[1]+"*"))

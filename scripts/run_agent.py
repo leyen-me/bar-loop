@@ -27,6 +27,7 @@ from sim.llm import DEFAULT_MODEL, LLMClient  # noqa: E402
 from sim.metrics import compute_metrics  # noqa: E402
 from sim.prompt import build_day_context, build_summary_messages  # noqa: E402
 from sim.prompt_agent import INITIAL_STRATEGY, build_agent_bar_prompt, build_agent_system_prompt  # noqa: E402
+from sim.strategy import clean_strategy  # noqa: E402
 from sim.tools import TOOL_SCHEMAS, BarProvider, ToolBox  # noqa: E402
 
 TRADE_COLS = ["no", "side", "qty", "entry_time", "entry_price", "exit_time", "exit_price",
@@ -143,7 +144,7 @@ def main():
     experience = None
     if args.experience_file and os.path.exists(args.experience_file):
         with open(args.experience_file, encoding="utf-8") as f:
-            experience = f.read().strip() or None
+            experience = clean_strategy(f.read()) or None
     with open(os.path.join(out_dir, "experience_in.md"), "w", encoding="utf-8") as f:
         f.write((experience or INITIAL_STRATEGY) + "\n")
 
