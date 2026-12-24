@@ -109,7 +109,8 @@ def main():
         print("上次循环已达标，无需继续。", flush=True)
         return 0
 
-    llm = LLMClient(model=args.model, temperature=0.0, max_tokens=args.lessons_max_tokens, timeout=600)
+    model_arg = args.model or f"{provider}/{model_id}"
+    llm = LLMClient(model=model_arg, temperature=0.0, max_tokens=args.lessons_max_tokens, timeout=600)
     sub_env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     k = (progress["attempts"][-1]["attempt"] if progress["attempts"] else 0) + 1
     t_all = time.time()
@@ -126,7 +127,7 @@ def main():
             os.makedirs(attempt_dir, exist_ok=True)
             cmd = [
                 sys.executable, os.path.join(PROJECT_ROOT, "scripts", "run_sim.py"),
-                "--date", args.date, "--timeframe", str(args.timeframe), "--model", args.model,
+                "--date", args.date, "--timeframe", str(args.timeframe), "--model", model_arg,
                 "--capital", str(args.capital), "--out", attempt_dir,
             ]
             if exp:
