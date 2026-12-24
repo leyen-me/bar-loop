@@ -126,7 +126,7 @@ def _short_action(d):
         "reason": dec.get("reason") or "",
         "accepted": d.get("accepted"),
         "env_msg": d.get("env_msg") or "",
-        "reasoning": (d.get("reasoning") or "")[:1200],
+        "reasoning": (d.get("reasoning") or "")[:6000],
         "latency_s": d.get("latency_s"),
         "retry_used": d.get("retry_used", False),
     }
@@ -287,8 +287,16 @@ def main():
     ap.add_argument("--runs-dir", default=os.path.join(PROJECT_ROOT, "runs"))
     args = ap.parse_args()
 
+    class Server(ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            import sys
+            ex = sys.exc_info()[1]
+            if isinstance(ex, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, OSError)):
+                return  # 浏览器刷新 / 关闭 SSE 连接时的正常断连，不打印堆栈
+            super().handle_error(request, client_address)
+
     Handler.runs_dir = args.runs_dir
-    httpd = ThreadingHTTPServer((args.host, args.port), Handler)
+    httpd = Server((args.host, args.port), Handler)
     httpd.daemon_threads = True
     print(f"模拟盘看板: http://{args.host}:{args.port}  (runs: {args.runs_dir})", flush=True)
     try:
