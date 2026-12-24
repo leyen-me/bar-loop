@@ -377,6 +377,32 @@ function tradeMarkers(bars){
   return mk;
 }
 
+/* 盈亏比矩形数据：已平仓用 trades.csv（开仓时的初始止盈/止损），运行中的持仓用当前保护单 */
+function buildRRRects(bars, idxByTime){
+  const rects = []; const lastI = bars.length - 1;
+  const tradedEntries = new Set();
+  for (const t of (state.trades || [])){
+    const iE = idxByTime[t.entry_time]; if (iE === undefined) continue;
+    let iX = idxByTime[t.exit_time]; if (iX === undefined) iX = lastI;
+    const entry = Number(t.entry_price);
+    let sl = parseFloat(t.init_stop_loss || t.stop_loss);
+    let tp = parseFloat(t.init_take_profit || t.take_profit);
+    tradedEntries.add(t.entry_time);
+    rects.push({iE, iX, side: t.side === "long" ? 1 : -1, entry,
+      sl: isNaN(sl) ? null : sl, tp: isNaN(tp) ? null : tp, live: false, no: t.no});
+  }
+  const pos = state.position;
+  if (pos && !tradedEntries.has(pos.entry_time)){
+    const iE = idxByTime[pos.entry_time];
+    if (iE !== undefined){
+      rects.push({iE, iX: lastI, side: pos.side, entry: Number(pos.entry_price),
+        sl: pos.stop_loss != null ? Number(pos.stop_loss) : null,
+        tp: pos.take_profit != null ? Number(pos.take_profit) : null, live: true});
+    }
+  }
+  return rects;
+}
+
 function drawPrice(tf){
   const cv = $("priceChart"); const {ctx,w,h} = fitCanvas(cv);
   ctx.clearRect(0,0,w,h);
@@ -389,17 +415,16 @@ function drawPrice(tf){
   const step = area.w / N;
   const cw = Math.max(1.5, Math.min(13, step*0.64));
   const markers = tradeMarkers(bars);
+  const idxByTime = {};
+  bars.forEach((b,i)=>{ if(!(b.time in idxByTime)) idxByTime[b.time] = i; });
+  const rects = buildRRRects(bars, idxByTime);
 
   let hi = -Infinity, lo = Infinity, vmax = 0;
   for (const b of bars){ hi = Math.max(hi, b.high); lo = Math.min(lo, b.low); vmax = Math.max(vmax, b.volume||0); }
   for (const mk of markers){ hi = Math.max(hi, mk.price); lo = Math.min(lo, mk.price); }
+  for (const rc of rects){ for (const v of [rc.entry, rc.sl, rc.tp]){ if (v != null && isFinite(v)){ hi = Math.max(hi, v); lo = Math.min(lo, v); } } }
   const pos = state.position;
-  const lines = [];  // 虚线水平位
-  if (pos){
-    if (pos.stop_loss!=null) lines.push({p:pos.stop_loss, c:"#ef4444", label:"止损 "+fmt(pos.stop_loss)});
-    if (pos.take_profit!=null) lines.push({p:pos.take_profit, c:"#22c55e", label:"止盈 "+fmt(pos.take_profit)});
-    lines.push({p:pos.entry_price, c:"#94a3b8", label:"开仓 "+fmt(pos.entry_price)});
-  }
+  const lines = [];  // 其它挂单的虚线水平位（持仓的开仓/止盈/止损由盈亏比矩形表示）
   if (state.orders && state.orders.length){
     for (const o of state.orders){
       if (pos && (o.role === "stop_loss" || o.role === "take_profit")) continue; // 已由持仓止损/止盈线表示
@@ -442,6 +467,31 @@ function drawPrice(tf){
     ctx.fillRect(area.x + bars.length*step, area.y, (N-bars.length)*step, area.h+gap+volH);
   }
 
+  // 盈亏比矩形：开仓 → 平仓，止盈区绿色半透明渐变、止损区红色半透明渐变（越靠近开仓价越浓，向目标/止损方向淡出）
+  for (const rc of rects){
+    if (rc.sl == null && rc.tp == null) continue;
+    const x1 = x(rc.iE) - cw/2, x2 = x(Math.max(rc.iX, rc.iE)) + cw/2;
+    const rw = Math.max(x2 - x1, 3);
+    const ye = y(rc.entry);
+    const zones = [
+      {v: rc.tp, rgb: "34,197,94"},
+      {v: rc.sl, rgb: "239,68,68"},
+    ];
+    for (const z of zones){
+      if (z.v == null || Math.abs(z.v - rc.entry) < 1e-9) continue;
+      const yz = y(z.v);
+      const y0 = Math.min(ye, yz), y1 = Math.max(ye, yz);
+      const g = ctx.createLinearGradient(0, ye, 0, yz);
+      g.addColorStop(0, `rgba(${z.rgb},0.32)`);
+      g.addColorStop(0.55, `rgba(${z.rgb},0.16)`);
+      g.addColorStop(1, `rgba(${z.rgb},0.035)`);
+      ctx.fillStyle = g;
+      ctx.fillRect(x1, y0, rw, Math.max(1, y1 - y0));
+      ctx.strokeStyle = `rgba(${z.rgb},0.55)`; ctx.lineWidth = 1;
+      ctx.strokeRect(x1 + 0.5, y0 + 0.5, Math.max(1, rw - 1), Math.max(1, y1 - y0 - 1));
+    }
+  }
+
   // volume
   for (let i=0;i<bars.length;i++){
     const b = bars[i]; const hh = vmax>0 ? (b.volume||0)/vmax*vol.h : 0;
@@ -462,6 +512,28 @@ function drawPrice(tf){
     const yo = y(b.open), yc = y(b.close);
     const top = Math.min(yo,yc), bh = Math.max(1, Math.abs(yc-yo));
     ctx.fillStyle = col; ctx.fillRect(xx-cw/2, top, cw, bh);
+  }
+  // 盈亏比矩形的三条价位线 + 标签（止盈 / 开仓 / 止损）
+  for (const rc of rects){
+    const xa = x(rc.iE) - cw/2, xb = x(Math.max(rc.iX, rc.iE)) + cw/2;
+    const items = [];
+    if (rc.tp != null) items.push({v: rc.tp, c: "#4ade80", label: "止盈 " + fmt(rc.tp)});
+    items.push({v: rc.entry, c: "#e2e8f0", label: "开仓 " + fmt(rc.entry)});
+    if (rc.sl != null) items.push({v: rc.sl, c: "#f87171", label: "止损 " + fmt(rc.sl)});
+    ctx.font = "10.5px 'Segoe UI','Microsoft YaHei',sans-serif";
+    for (const it of items){
+      const yy = Math.round(y(it.v)) + 0.5;
+      ctx.save(); ctx.setLineDash([4,3]); ctx.strokeStyle = it.c; ctx.globalAlpha = 0.9; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(xa, yy); ctx.lineTo(xb, yy); ctx.stroke(); ctx.restore();
+      // 标签：默认贴在矩形左端内部，超出右边界则靠右放
+      const tw = ctx.measureText(it.label).width;
+      let tx = Math.min(xa + 3, area.x + area.w - tw - 10);
+      if (tx + tw + 8 > area.x + area.w) tx = Math.max(area.x + 2, area.x + area.w - tw - 10);
+      ctx.fillStyle = "rgba(11,15,23,0.80)";
+      roundRect(ctx, tx - 3, yy - 8, tw + 8, 16, 3); ctx.fill();
+      ctx.fillStyle = it.c; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+      ctx.fillText(it.label, tx + 1, yy + 0.5);
+    }
   }
   // 虚线水平位
   ctx.font = "11px 'Segoe UI','Microsoft YaHei',sans-serif"; ctx.textBaseline = "bottom";

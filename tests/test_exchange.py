@@ -164,6 +164,23 @@ class TestExchange(unittest.TestCase):
         self.assertEqual(ex.trades[-1]["exit_reason"], "manual")
         self.assertEqual(ex.trades[-1]["exit_price"], 103.0)
 
+    def test_trade_records_initial_sl_tp_at_entry(self):
+        ex = self.ex
+        ex.place_order("buy", "market", 10, stop_loss=95.0, take_profit=105.0, bar=FLAT[0], i=0)
+        self.run_to(1)  # 成交，生成 OCO：#2 止损 95 / #3 止盈 105
+        self.assertEqual((ex.pos["init_sl"], ex.pos["init_tp"]), (95.0, 105.0))
+        sl = [o for o in ex.working_orders() if o["role"] == "stop_loss"][0]
+        tp = [o for o in ex.working_orders() if o["role"] == "take_profit"][0]
+        ex.modify_order(sl["id"], price=97.0)   # 之后移动止损
+        ex.modify_order(tp["id"], price=104.0)  # 之后移动止盈
+        ex.process_bar(2, dict(FLAT[2], low=96.0))  # 触发移动后的止损 97
+        tr = ex.trades[-1]
+        self.assertEqual(tr["exit_reason"], "stop_loss")
+        self.assertEqual(tr["exit_price"], 96.99)
+        self.assertEqual(tr["stop_loss"], 97.0)             # 出场时的止损
+        self.assertEqual(tr["init_stop_loss"], 95.0)        # 开仓时的止损（用于画盈亏比矩形）
+        self.assertEqual(tr["init_take_profit"], 105.0)     # 开仓时的止盈
+
     def test_add_and_flip(self):
         ex = self.ex
         ex.place_order("buy", "market", 10, bar=FLAT[0], i=0)  # 100.01

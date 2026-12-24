@@ -29,7 +29,8 @@ from sim.prompt_agent import build_agent_bar_prompt, build_agent_system_prompt, 
 from sim.tools import TOOL_SCHEMAS, BarProvider, ToolBox  # noqa: E402
 
 TRADE_COLS = ["no", "side", "qty", "entry_time", "entry_price", "exit_time", "exit_price",
-              "exit_reason", "stop_loss", "take_profit", "gross_pnl", "fees", "net_pnl"]
+              "exit_reason", "stop_loss", "take_profit", "init_stop_loss", "init_take_profit",
+              "gross_pnl", "fees", "net_pnl"]
 MUTATING = ("place_order", "modify_order", "cancel_order", "cancel_all", "close_position")
 
 

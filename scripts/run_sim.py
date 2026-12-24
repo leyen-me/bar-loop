@@ -33,7 +33,8 @@ from sim.prompt import (  # noqa: E402
 )
 
 TRADE_COLS = ["no", "side", "qty", "entry_time", "entry_price", "exit_time", "exit_price",
-              "exit_reason", "stop_loss", "take_profit", "gross_pnl", "fees", "net_pnl"]
+              "exit_reason", "stop_loss", "take_profit", "init_stop_loss", "init_take_profit",
+              "gross_pnl", "fees", "net_pnl"]
 
 
 from sim.metrics import compute_metrics  # noqa: E402
@@ -217,7 +218,7 @@ def main():
         w.writeheader()
         w.writerows(equity_rows)
     with open(os.path.join(out_dir, "trades.csv"), "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=TRADE_COLS)
+        w = csv.DictWriter(f, fieldnames=TRADE_COLS, restval="")
         w.writeheader()
         w.writerows(env.trades)
 

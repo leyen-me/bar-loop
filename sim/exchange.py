@@ -95,11 +95,13 @@ class Exchange:
             return order["role"]
         return "manual"
 
-    def _open_new(self, side, qty, price, bar, i, fee, qty_for_fee):
+    def _open_new(self, side, qty, price, bar, i, fee, qty_for_fee, init_sl=None, init_tp=None):
         self.pos = {
             "side": side, "qty": qty, "avg_price": round(price, 4),
             "opened_time": bar["time"], "opened_idx": i,
             "entry_fee_per_share": fee / qty_for_fee if qty_for_fee else 0.0,
+            # 开仓时的初始止盈/止损（用于画盈亏比矩形；之后移动止损不影响这里的记录）
+            "init_sl": init_sl, "init_tp": init_tp,
         }
 
     def _fill_order(self, order, price, bar, i):
@@ -132,8 +134,12 @@ class Exchange:
             reduce_only=order["reduce_only"], role=order["role"], exit_reason=None, net_pnl=None)
 
         dq = side * qty
+        # 开仓时的初始保护位：优先用入场单附带的 attach_sl/tp；没有则用当时已挂着的保护单
         if self.pos is None:
-            self._open_new(side, qty, price, bar, i, fee, qty)
+            cur_sl, cur_tp = self._current_sl_tp(exclude_id=order["id"])
+            init_sl = order["attach_sl"] if order["attach_sl"] is not None else cur_sl
+            init_tp = order["attach_tp"] if order["attach_tp"] is not None else cur_tp
+            self._open_new(side, qty, price, bar, i, fee, qty, init_sl=init_sl, init_tp=init_tp)
         else:
             q = self.pos["side"] * self.pos["qty"]
             if (q > 0) == (dq > 0):  # 同向加仓
@@ -168,6 +174,7 @@ class Exchange:
                     "qty": closing, "entry_time": self.pos["opened_time"], "entry_price": round(old_avg, 3),
                     "exit_time": bar["time"], "exit_price": round(price, 3),
                     "exit_reason": self._exit_reason(order), "stop_loss": sl, "take_profit": tp,
+                    "init_stop_loss": self.pos.get("init_sl"), "init_take_profit": self.pos.get("init_tp"),
                     "gross_pnl": round(gross, 2), "fees": round(fees, 2), "net_pnl": round(net, 2),
                 })
                 add(f"   平仓明细：{'多' if old_side > 0 else '空'} {closing} 股，"
@@ -185,7 +192,9 @@ class Exchange:
                 remaining_pos = self.pos["qty"] - closing
                 if qty > closing:  # 反手开新仓
                     rem = qty - closing
-                    self._open_new(side, rem, price, bar, i, fee * rem / qty, rem)
+                    init_sl = order["attach_sl"] if order["attach_sl"] is not None else None
+                    init_tp = order["attach_tp"] if order["attach_tp"] is not None else None
+                    self._open_new(side, rem, price, bar, i, fee * rem / qty, rem, init_sl=init_sl, init_tp=init_tp)
                 elif remaining_pos > 0:
                     self.pos["qty"] = remaining_pos
                 else:
