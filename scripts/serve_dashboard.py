@@ -1,0 +1,301 @@
+# -*- coding: utf-8 -*-
+"""模拟盘实时看板服务器（只读文件，不影响正在运行的 run_sim.py）。
+
+- 静态页面：dashboard/index.html
+- GET /api/runs                     运行列表
+- GET /api/run/<name>/snapshot      当前完整快照（JSON）
+- GET /api/run/<name>/stream        SSE 订阅：文件一有变化就推送 event: state
+
+用法：
+    python scripts/serve_dashboard.py            # http://127.0.0.1:8787
+    python scripts/serve_dashboard.py --port 9000
+"""
+import argparse
+import csv
+import json
+import os
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote, urlparse
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+INDEX_HTML = os.path.join(PROJECT_ROOT, "dashboard", "index.html")
+WATCH_FILES = ("decisions.jsonl", "trades.csv", "equity.csv", "summary.md", "meta.json")
+
+
+def _read_json(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def _read_jsonl(path):
+    out = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    out.append(json.loads(line))
+                except Exception:
+                    pass  # 正在写入的半行
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def _read_csv(path):
+    try:
+        with open(path, newline="", encoding="utf-8") as f:
+            return list(csv.DictReader(f))
+    except FileNotFoundError:
+        return []
+
+
+def _read_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except (FileNotFoundError, UnicodeDecodeError):
+        return None
+
+
+def signature(run_dir):
+    sig = []
+    for name in WATCH_FILES:
+        p = os.path.join(run_dir, name)
+        try:
+            st = os.stat(p)
+            sig.append((name, st.st_size, st.st_mtime_ns))
+        except OSError:
+            sig.append((name, 0, 0))
+    return tuple(sig)
+
+
+def list_runs(runs_dir):
+    runs = []
+    if not os.path.isdir(runs_dir):
+        return runs
+    for name in os.listdir(runs_dir):
+        d = os.path.join(runs_dir, name)
+        if not os.path.isdir(d):
+            continue
+        if not (os.path.exists(os.path.join(d, "decisions.jsonl")) or os.path.exists(os.path.join(d, "meta.json"))):
+            continue
+        meta = _read_json(os.path.join(d, "meta.json"))
+        dec = _read_jsonl(os.path.join(d, "decisions.jsonl"))
+        parts = name.split("_", 2)  # <date>_<tf>m_<model>
+        tfm = parts[1] if len(parts) > 1 and parts[1].endswith("m") and parts[1][:-1].isdigit() else None
+        runs.append({
+            "name": name,
+            "status": "finished" if meta else "running",
+            "date": parts[0] if parts else name,
+            "timeframe": (meta.get("params", {}).get("timeframe") if meta else (int(tfm[:-1]) if tfm else None)),
+            "model": (meta or {}).get("model") or (parts[2] if len(parts) > 2 else ""),
+            "bars_done": len(dec),
+            "bars_total": (meta or {}).get("bars"),
+            "net_pnl": (meta or {}).get("metrics", {}).get("net_pnl"),
+            "return_pct": (meta or {}).get("metrics", {}).get("return_pct"),
+            "mtime": max(
+                (os.stat(os.path.join(d, f)).st_mtime for f in WATCH_FILES if os.path.exists(os.path.join(d, f))),
+                default=0,
+            ),
+        })
+    runs.sort(key=lambda r: (0 if r["status"] == "running" else 1, -r["mtime"]))
+    return runs
+
+
+def _short_action(d):
+    """把一条决策记录压缩成给前端用的结构。"""
+    dec = d.get("decision") or {}
+    state = d.get("state") or {}
+    pos = state.get("position")
+    action = {
+        "idx": d.get("idx"),
+        "time": d.get("time_et"),
+        "action": dec.get("action"),
+        "qty": dec.get("qty"),
+        "limit_price": dec.get("limit_price"),
+        "stop_loss": dec.get("stop_loss"),
+        "take_profit": dec.get("take_profit"),
+        "order_id": dec.get("order_id"),
+        "reason": dec.get("reason") or "",
+        "accepted": d.get("accepted"),
+        "env_msg": d.get("env_msg") or "",
+        "reasoning": (d.get("reasoning") or "")[:1200],
+        "latency_s": d.get("latency_s"),
+        "retry_used": d.get("retry_used", False),
+    }
+    return action
+
+
+def load_run(runs_dir, name):
+    run_dir = os.path.join(runs_dir, name)
+    dec = _read_jsonl(os.path.join(run_dir, "decisions.jsonl"))
+    meta = _read_json(os.path.join(run_dir, "meta.json"))
+    summary = _read_text(os.path.join(run_dir, "summary.md"))
+    trades = _read_csv(os.path.join(run_dir, "trades.csv"))
+    equity_csv = _read_csv(os.path.join(run_dir, "equity.csv"))
+
+    bars, equity, actions = [], [], []
+    last_state = None
+    for d in dec:
+        b = d.get("bar") or {}
+        bars.append({
+            "time": d.get("time_et"), "datetime": d.get("datetime_et"),
+            "open": b.get("open"), "high": b.get("high"), "low": b.get("low"),
+            "close": b.get("close"), "volume": b.get("volume"),
+        })
+        st = d.get("state") or {}
+        equity.append({"time": d.get("time_et"), "equity": st.get("equity"),
+                       "cash": st.get("cash"), "position": st.get("position")})
+        actions.append(_short_action(d))
+        last_state = st
+
+    # 收盘后若已有 equity.csv / meta.json，用最终数据补齐最后一个点
+    final_equity = None
+    if meta:
+        final_equity = meta.get("metrics", {}).get("final_equity")
+    elif equity_csv:
+        try:
+            final_equity = float(equity_csv[-1]["equity"])
+        except Exception:
+            final_equity = None
+    if final_equity is not None:
+        last_time = equity_csv[-1]["time"] if equity_csv else (bars[-1]["time"] if bars else None)
+        if equity and equity[-1]["time"] == last_time:
+            equity[-1]["equity"] = final_equity
+        else:
+            equity.append({"time": last_time, "equity": final_equity, "cash": None, "position": None})
+
+    total_bars = None
+    if meta:
+        total_bars = meta.get("bars")
+    return {
+        "name": name,
+        "status": "finished" if meta else "running",
+        "bars": bars,
+        "equity": equity,
+        "actions": actions,
+        "position": (last_state or {}).get("position"),
+        "pending": (last_state or {}).get("pending"),
+        "cash": (last_state or {}).get("cash"),
+        "equity_last": final_equity if final_equity is not None else (last_state or {}).get("equity"),
+        "total_bars": total_bars,
+        "capital": (meta or {}).get("params", {}).get("capital", 10000.0),
+        "trades": trades,
+        "summary": summary,
+        "meta": meta,
+        "updated_at": time.time(),
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    runs_dir = None
+    server_version = "SimDashboard/1.0"
+
+    # ---- helpers ----
+    def _send(self, code, body, ctype):
+        data = body if isinstance(body, bytes) else body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass
+
+    def _json(self, obj, code=200):
+        self._send(code, json.dumps(obj, ensure_ascii=False), "application/json; charset=utf-8")
+
+    def _run_name_ok(self, name):
+        return name and os.path.basename(name) == name and os.path.isdir(os.path.join(self.runs_dir, name))
+
+    # ---- routes ----
+    def do_GET(self):
+        path = urlparse(self.path).path
+        try:
+            if path in ("/", "/index.html"):
+                html = _read_text(INDEX_HTML) or "<h1>dashboard/index.html 不存在</h1>"
+                self._send(200, html, "text/html; charset=utf-8")
+            elif path == "/api/runs":
+                self._json({"runs": list_runs(self.runs_dir)})
+            elif path.startswith("/api/run/") and path.endswith("/snapshot"):
+                name = unquote(path[len("/api/run/"):-len("/snapshot")].strip("/"))
+                if not self._run_name_ok(name):
+                    return self._json({"error": "run not found"}, 404)
+                self._json(load_run(self.runs_dir, name))
+            elif path.startswith("/api/run/") and path.endswith("/stream"):
+                name = unquote(path[len("/api/run/"):-len("/stream")].strip("/"))
+                if not self._run_name_ok(name):
+                    return self._json({"error": "run not found"}, 404)
+                self._sse(name)
+            else:
+                self._json({"error": "not found"}, 404)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass
+        except Exception as ex:  # 不让单次请求错误打死服务
+            try:
+                self._json({"error": f"{type(ex).__name__}: {ex}"}, 500)
+            except Exception:
+                pass
+
+    def _sse(self, name):
+        run_dir = os.path.join(self.runs_dir, name)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        last_sig = None
+        last_beat = time.time()
+        try:
+            self.wfile.write(b"retry: 1500\n\n")
+            while True:
+                cur = signature(run_dir)
+                if cur != last_sig:
+                    payload = json.dumps(load_run(self.runs_dir, name), ensure_ascii=False)
+                    self.wfile.write(("event: state\ndata: " + payload + "\n\n").encode("utf-8"))
+                    self.wfile.flush()
+                    last_sig = cur
+                    last_beat = time.time()
+                elif time.time() - last_beat > 10:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    last_beat = time.time()
+                # 运行结束且已推送过终态：继续保活，客户端可随时断开
+                time.sleep(0.5)
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
+            return
+
+    def log_message(self, fmt, *args):  # 只打印 API 请求，不打印轮询噪音
+        pass
+
+
+def main():
+    ap = argparse.ArgumentParser(description="模拟盘实时看板")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8787)
+    ap.add_argument("--runs-dir", default=os.path.join(PROJECT_ROOT, "runs"))
+    args = ap.parse_args()
+
+    Handler.runs_dir = args.runs_dir
+    httpd = ThreadingHTTPServer((args.host, args.port), Handler)
+    httpd.daemon_threads = True
+    print(f"模拟盘看板: http://{args.host}:{args.port}  (runs: {args.runs_dir})", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nbye")
+
+
+if __name__ == "__main__":
+    main()

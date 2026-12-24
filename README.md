@@ -17,11 +17,14 @@ trading/
 │   ├── env.py                     #   逐 bar 撮合环境 + 数据加载
 │   ├── llm.py                     #   OpenAI 兼容客户端（标准库）
 │   └── prompt.py                  #   提示词构造 / 决策解析 / 复盘提示词
-├── scripts/                       # 数据下载 / 合成 / 模拟盘入口
+├── dashboard/
+│   └── index.html                 # 实时看板前端（纯静态单文件，无外部依赖）
+├── scripts/                       # 数据下载 / 合成 / 模拟盘 / 看板入口
 │   ├── download_spy_1m.py
 │   ├── download_spy_daily.py
 │   ├── resample_spy.py
-│   └── run_sim.py
+│   ├── run_sim.py
+│   └── serve_dashboard.py
 ├── tests/
 │   └── test_env.py                # 撮合规则单元测试
 ├── runs/                          # 模拟盘运行产物（已 gitignore）
@@ -116,3 +119,24 @@ python -m unittest discover -s tests                        # 撮合规则单测
 | `equity.csv` | 逐根 K 线权益曲线 |
 | `summary.md` | 收盘后 agent 自写的复盘 |
 | `meta.json` | 参数、指标、token 用量、耗时 |
+
+## 实时看板
+
+`scripts/serve_dashboard.py` 是一个只读的本地 HTTP 服务：浏览器通过 **SSE 订阅** `runs/` 下产物文件的变化并实时刷新，**不修改、不阻塞、不依赖** `run_sim.py`，模拟盘跑不跑、重启与否都不受影响。
+
+```powershell
+python scripts/serve_dashboard.py                 # 默认 http://127.0.0.1:8787
+python scripts/serve_dashboard.py --port 9000
+```
+
+打开 `http://127.0.0.1:8787` 即可看到：
+
+- 顶部：运行选择（运行中优先）、订阅状态、进度（第几根 / 共几根）
+- KPI：权益、净盈亏、买入持有基准、现金、持仓（含止损止盈与浮盈）、交易数/胜率、最大回撤/手续费
+- 3 分钟 K 线图（Canvas 手绘，无外部 CDN）：蜡烛 + 成交量、持仓/挂单的止损止盈虚线、开平仓标记、最后价线、鼠标悬停明细
+- 决策流：逐根实时推送，hold 折叠为一行；开平仓/挂单/改单/撤单展开显示理由、环境反馈，思考过程可展开
+- 权益曲线、成交明细（收盘后 `trades.csv`）、收盘复盘（`summary.md` 渲染）
+
+接口：`GET /api/runs`、`GET /api/run/<name>/snapshot`、`GET /api/run/<name>/stream`（SSE，`event: state`，文件变化即推送，10 秒心跳保活）。
+
+> 说明：运行中的 `run_sim.py` 只在每根 K 线决策后追加写 `decisions.jsonl`，看板只读该文件并容忍半行 JSON，因此不需要改动或重启后端。
