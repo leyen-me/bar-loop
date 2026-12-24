@@ -60,7 +60,14 @@ def build_day_context(dataset, date, bars):
     return "\n".join(lines)
 
 
-def build_system_prompt(day_context, tf=3, n_bars=130):
+def build_system_prompt(day_context, tf=3, n_bars=130, experience=None):
+    exp_block = ""
+    if experience and experience.strip():
+        exp_block = (
+            "# 过往经验（来自此前对同一交易日的复盘教训，务必逐条遵守）\n"
+            + experience.strip()
+            + "\n\n"
+        )
     return f"""你是一名专业的美股日内交易员，交易风格是 SMC（聪明钱概念）+ 价格行为。你在一个模拟盘环境中独立交易 SPY，回放某一个交易日的 {tf} 分钟盘中行情，初始资金 $10,000。你的目标是在控制风险的前提下取得正收益。
 
 # 模拟盘规则
@@ -96,7 +103,7 @@ def build_system_prompt(day_context, tf=3, n_bars=130):
 - 只在有明确优势（结构 + 入场信号 + 合理止损）时出手；没有机会就 hold，不要为了交易而交易。手续费和滑点会侵蚀频繁交易。
 - 每笔交易先想好失效点（止损）和目标，止损应放在结构真正失效的位置，而不是随意几个点。
 
-{day_context}
+{exp_block}{day_context}
 """
 
 
@@ -319,5 +326,29 @@ def build_summary_messages(date, bars, env, actions, metrics, tf=3):
 只输出 Markdown 正文，不要开场白。"""
     return [
         {"role": "system", "content": "你是一名专业的美股日内交易员，刚刚结束今天的模拟盘交易，正在做收盘复盘。你的复盘要对自己的真实决策负责，具体、诚实、有反思深度。"},
+        {"role": "user", "content": user},
+    ]
+
+
+def build_lessons_messages(date, summary_text, prev_experience=None):
+    """把本次复盘提炼成可迁移的交易纪律，并与已有经验合并。返回 messages。"""
+    system = (
+        "你是一名交易教练。你的任务是把一次模拟盘复盘中的错误和教训，提炼成可迁移的“交易纪律”，"
+        "供同一交易员重做该交易日行情时逐条遵守。\n"
+        "规则：\n"
+        "1. 只保留能指导未来决策的通用规则：触发条件、入场方式、止损/止盈与仓位管理、执行流程与纪律。\n"
+        "2. 禁止写入任何带未来信息的事后结论：不得出现具体价位、具体时点发生的行情（例如“11:00 扫低后反转”“不要在 459.10 追多”）、"
+        "也不得描述当天走势结果。只写“当……时应……”或“禁止……”式的可检验规则。\n"
+        "3. 与已有经验合并：保留仍有效的，去除重复或矛盾的，补充本次的新教训。\n"
+        "4. 总数不超过 15 条，每条一句话，按重要性排序。\n"
+        "5. 只输出编号列表（如 1. ……），不要标题、不要解释、不要客套话。"
+    )
+    user = (
+        f"【已有经验】\n{prev_experience.strip() if prev_experience and prev_experience.strip() else '（暂无）'}\n\n"
+        f"【本次复盘（{date}）】\n{summary_text.strip()}\n\n"
+        "请输出合并后的最新编号规则列表。"
+    )
+    return [
+        {"role": "system", "content": system},
         {"role": "user", "content": user},
     ]

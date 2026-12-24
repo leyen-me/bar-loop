@@ -24,6 +24,7 @@ trading/
 │   ├── download_spy_daily.py
 │   ├── resample_spy.py
 │   ├── run_sim.py
+│   ├── run_loop.py                #   经验回灌循环：反复重做同一交易日直到达标
 │   ├── write_summary.py           #   用已有产物重新生成收盘复盘（不重跑交易）
 │   └── serve_dashboard.py
 ├── tests/
@@ -122,6 +123,26 @@ python -m unittest discover -s tests                        # 撮合规则单测
 | `meta.json` | 参数、指标、token 用量、耗时 |
 
 > 复盘由推理模型生成，会先消耗大量 reasoning token；提示词已限制篇幅（约 1200~1800 字），`max_tokens` 给到 16384。若 `summary.md` 被截断，可用 `python scripts/write_summary.py --run runs/<dir>` 只重新生成复盘，不重跑交易。
+
+## 经验回灌循环（`scripts/run_loop.py`）
+
+把同一交易日反复重做：每次收盘后让模型把复盘里的错误提炼成**可迁移的交易纪律**，注入下一次模拟盘的系统提示词，直到指标达标或达到最大尝试次数。
+
+```powershell
+python scripts/run_loop.py --date 2023-12-01 --max-attempts 15
+# 可选：--min-trades 8 --min-win-rate 80 --min-payoff 2.0
+```
+
+达标条件（同时满足）：
+- 平仓交易数 ≥ `--min-trades`（默认 8，防止靠“只做 1 笔蒙对”刷 80% 胜率）
+- 胜率 ≥ `--min-win-rate`（默认 80%）
+- 盈亏比（平均盈利 / 平均亏损，按净盈亏）> `--min-payoff`（默认 2.0，即盈亏比 1:2 以上）
+
+机制：
+- 每次尝试是一次完整的 `run_sim.py`，输出到 `runs/<date>_<tf>m_<model>_aNN/`（看板里会作为独立运行出现，可直接回看每次的 K 线、决策流、复盘）。已存在的 `_aNN` 会被复用，支持断点续跑。
+- 复盘 → 经验由单独的“交易教练”提示词完成：合并已有经验、去重、总数 ≤ 15 条，并**禁止写入具体价位 / 具体时点行情等事后信息**，只保留“当……应…… / 禁止……”式规则，避免把当天答案直接剧透给下一次。
+  - 注意：即便做了泛化约束，在同一个交易日上反复迭代本质上仍是对这一天的过拟合，达标结果不能代表其他交易日；要验证泛化应换没跑过的日期测试。
+- 循环产物在 `runs/<date>_<tf>m_<model>_loop/`：`experience.md`（当前累计经验，即下一次注入的内容）、`lessons_aNN.md`（每次提炼的教训）、`progress.json`、`loop_summary.md`（进度表）。
 
 ## 实时看板
 

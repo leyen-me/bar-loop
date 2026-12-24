@@ -101,6 +101,7 @@ def main():
     ap.add_argument("--timeout", type=float, default=300.0)
     ap.add_argument("--recent", type=int, default=20, help="上下文里最近 1 分钟 K 线根数")
     ap.add_argument("--no-summary", action="store_true", help="跳过收盘复盘（调试用）")
+    ap.add_argument("--experience-file", default=None, help="过往经验文本文件，注入系统提示词")
     args = ap.parse_args()
 
     date = args.date
@@ -118,8 +119,16 @@ def main():
     llm = LLMClient(model=args.model, temperature=args.temperature, max_tokens=args.max_tokens, timeout=args.timeout)
     env = PaperEnv(bars, capital=args.capital)
 
+    experience = None
+    if args.experience_file and os.path.exists(args.experience_file):
+        with open(args.experience_file, encoding="utf-8") as f:
+            experience = f.read().strip() or None
+    if experience:
+        with open(os.path.join(out_dir, "experience_in.md"), "w", encoding="utf-8") as f:
+            f.write(experience + "\n")
+
     day_ctx = build_day_context(ds, date, bars)
-    system_prompt = build_system_prompt(day_ctx, tf=tf, n_bars=n)
+    system_prompt = build_system_prompt(day_ctx, tf=tf, n_bars=n, experience=experience)
     messages_base = [{"role": "system", "content": system_prompt}]
 
     print(f"=== 模拟盘 {date} | SPY {tf}m | {n} 根 K 线 | 初始 ${args.capital:,.0f} | 模型 {provider}/{model_id} ===", flush=True)
@@ -276,6 +285,7 @@ def main():
         },
         "metrics": metrics, "usage": total_usage,
         "bars": n, "decisions": len(actions), "elapsed_s": round(elapsed, 1),
+        "experience_used": bool(experience),
     }
 
     # ---- 收盘复盘 ----
