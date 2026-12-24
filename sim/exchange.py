@@ -135,6 +135,8 @@ class Exchange:
 
         dq = side * qty
         # 开仓时的初始保护位：优先用入场单附带的 attach_sl/tp；没有则用当时已挂着的保护单
+        prior_side = self.pos["side"] if self.pos else None
+        opened_qty = qty
         if self.pos is None:
             cur_sl, cur_tp = self._current_sl_tp(exclude_id=order["id"])
             init_sl = order["attach_sl"] if order["attach_sl"] is not None else cur_sl
@@ -189,6 +191,7 @@ class Exchange:
                         _n["closed_side"] = old_side
                         _n["closed_qty"] = closing
                         break
+                opened_qty = qty - closing
                 remaining_pos = self.pos["qty"] - closing
                 if qty > closing:  # 反手开新仓
                     rem = qty - closing
@@ -208,17 +211,23 @@ class Exchange:
                     o["cancel_reason"] = "OCO 同组订单已成交"
                     add(f"   OCO：订单#{o['id']} 自动撤销", "oco_cancel", order_id=o["id"])
 
+        if prior_side is not None and (self.pos is None or self.pos["side"] != prior_side):
+            for old in self.working_orders(reduce_only=True):
+                old["status"] = "cancelled"
+                old["cancel_reason"] = "原持仓已平"
+                add(f"   原持仓已平，撤销只减仓订单#{old['id']}", "cancelled", order_id=old["id"])
+
         # 入场单成交后生成保护单（下一根起生效）
-        if order["role"] == "entry" and (order["attach_sl"] is not None or order["attach_tp"] is not None):
+        if opened_qty and order["role"] == "entry" and (order["attach_sl"] is not None or order["attach_tp"] is not None):
             gid = order["id"]
             kids = []
             if order["attach_sl"] is not None:
-                c = self._new_order(type="stop", side=-side, qty=qty, price=order["attach_sl"], reduce_only=True,
+                c = self._new_order(type="stop", side=-side, qty=opened_qty, price=order["attach_sl"], reduce_only=True,
                                     role="stop_loss", oco_group=gid, reason="入场附带止损", created_idx=i,
                                     created_time=bar["time"])
                 kids.append(f"#{c['id']} 止损 {c['price']}")
             if order["attach_tp"] is not None:
-                c = self._new_order(type="limit", side=-side, qty=qty, price=order["attach_tp"], reduce_only=True,
+                c = self._new_order(type="limit", side=-side, qty=opened_qty, price=order["attach_tp"], reduce_only=True,
                                     role="take_profit", oco_group=gid, reason="入场附带止盈", created_idx=i,
                                     created_time=bar["time"])
                 kids.append(f"#{c['id']} 止盈 {c['price']}")
@@ -236,10 +245,14 @@ class Exchange:
 
         # 1. 市价单按开盘成交
         for od in [x for x in due if x["type"] == "market"]:
+            if od["status"] != "working":
+                continue
             px = round(o + od["side"] * self.slippage, 3)
             self.events += self._fill_order(od, px, bar, i)
         # 2. reduce_only 止损单（stop）
-        for od in [x for x in due if x["reduce_only"] and x["type"] == "stop" and x["status"] == "working"]:
+        for od in [x for x in due if x["reduce_only"] and x["type"] == "stop"]:
+            if od["status"] != "working":
+                continue
             if od["side"] > 0 and h >= od["price"]:
                 px = round(max(o, od["price"]) + self.slippage, 3)
             elif od["side"] < 0 and l <= od["price"]:
@@ -248,7 +261,9 @@ class Exchange:
                 continue
             self.events += self._fill_order(od, px, bar, i)
         # 3. reduce_only 限价单（止盈）
-        for od in [x for x in due if x["reduce_only"] and x["type"] == "limit" and x["status"] == "working"]:
+        for od in [x for x in due if x["reduce_only"] and x["type"] == "limit"]:
+            if od["status"] != "working":
+                continue
             if od["side"] > 0 and l <= od["price"]:
                 px = round(min(od["price"], o), 3)
             elif od["side"] < 0 and h >= od["price"]:
@@ -278,15 +293,8 @@ class Exchange:
     # ------------------------------------------------------------------ agent 可用操作
     def _pending_entry_notional(self, close, exclude_id=None):
         """其他尚未成交的开仓挂单（非 reduce_only）的名义金额合计（保守占用购买力）。"""
-        total = 0.0
-        for o in self.working_orders(reduce_only=False):
-            if o["id"] == exclude_id or o["type"] == "market":
-                continue
-            total += o["qty"] * (o["price"] or close)
-        for o in self.working_orders(reduce_only=False):
-            if o["id"] != exclude_id and o["type"] == "market":
-                total += o["qty"] * close
-        return total
+        return sum(o["qty"] * (o["price"] or close) for o in self.working_orders(reduce_only=False)
+                   if o["id"] != exclude_id)
 
     def _check_entry_bp(self, new_qty_signed, ref_price, close, exclude_id=None):
         pending = self._pending_entry_notional(close, exclude_id)
@@ -513,12 +521,14 @@ class Exchange:
             lines.append("挂单：")
             for o in ws:
                 extra = []
+                if o["oco_group"] is not None:
+                    extra.append(f"OCO 组 {o['oco_group']}，撤一单即撤同组")
                 if o["status"] == "working" and o["type"] == "market":
                     extra.append("下一根开盘成交")
                 lines.append(f"  #{o['id']} {self._ord_label(o)}" + (f"（{'；'.join(extra)}）" if extra else ""))
         # 购买力（净头寸占用 + 在途开仓挂单占用，reduce_only 保护单不占额度）
         used_pos = abs(self.signed_qty()) * price
-        used_pending = sum(o["qty"] * (o["price"] or price) for o in self.working_orders())
+        used_pending = self._pending_entry_notional(price)
         limit = self.max_leverage * eq
         avail = max(0.0, limit - used_pos - used_pending)
         lines.append(

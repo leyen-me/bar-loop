@@ -266,6 +266,44 @@ class TestExchange(unittest.TestCase):
         self.assertEqual(ex.trades[-1]["exit_price"], 100.99)  # close 101 - 0.01
         self.assertEqual(ex.working_orders(), [])
 
+    def test_account_oco_and_buying_power(self):
+        ex = self.ex
+        ex.place_order("buy", "market", 10, stop_loss=95, take_profit=105, bar=FLAT[0], i=0)
+        ex.process_bar(1, FLAT[1])
+        ex.place_order("buy", "limit", 5, price=99, bar=FLAT[1], i=1)
+        text = ex.describe_account(100)
+        self.assertIn("在途挂单 $495.00", text)
+        self.assertIn("剩余 $18,502.80", text)
+        self.assertEqual(text.count("OCO 组 1"), 2)
+        self.assertTrue(ex.cancel_order(2)[0])
+        self.assertEqual(ex.orders[3]["status"], "cancelled")
+        self.assertEqual(ex.orders[4]["status"], "working")
+
+    def test_old_bracket_cannot_close_reopened_position(self):
+        ex = self.ex
+        ex.place_order("buy", "market", 5, stop_loss=95, take_profit=110, bar=FLAT[0], i=0)
+        ex.process_bar(1, FLAT[1])
+        ex.close_position(bar=FLAT[1], i=1)
+        ex.process_bar(2, FLAT[2])
+        self.assertFalse(ex.working_orders())
+        self.assertEqual({n["order_id"] for n in ex.notices if n["kind"]=="cancelled"}, {2, 3})
+        ex.place_order("buy", "market", 5, bar=FLAT[2], i=2)
+        ex.process_bar(3, FLAT[3])
+        ex.process_bar(4, dict(FLAT[4], low=94))
+        self.assertEqual(ex.signed_qty(), 5)
+        self.assertEqual(len(ex.trades), 1)
+
+    def test_flip_protects_only_new_position(self):
+        ex = self.ex
+        ex.place_order("buy", "market", 5, stop_loss=95, take_profit=110, bar=FLAT[0], i=0)
+        ex.process_bar(1, FLAT[1])
+        ex.place_order("sell", "market", 8, stop_loss=104, take_profit=94, bar=FLAT[1], i=1)
+        ex.close_position(bar=FLAT[1], i=1)
+        ex.process_bar(2, FLAT[2])
+        self.assertEqual(ex.signed_qty(), -3)
+        self.assertEqual([(o["side"], o["qty"]) for o in ex.working_orders()], [(1, 3), (1, 3)])
+        self.assertEqual(ex.orders[5]["cancel_reason"], "原持仓已平")
+
     def test_describe_account(self):
         ex = self.ex
         ex.place_order("buy", "limit", 10, price=95, bar=FLAT[0], i=0)

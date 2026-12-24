@@ -280,7 +280,7 @@ def parse_decision(text):
 # --------------------------------------------------------------------------- #
 # 收盘复盘
 # --------------------------------------------------------------------------- #
-def build_summary_messages(date, bars, env, actions, metrics, tf=3):
+def build_summary_messages(date, bars, env, actions, metrics, tf=3, strategy=None):
     """actions: [{time, action, ok, msg, reason, decision}]；metrics: dict。"""
     o, c = bars[0]["open"], bars[-1]["close"]
     hi = max(b["high"] for b in bars)
@@ -309,8 +309,11 @@ def build_summary_messages(date, bars, env, actions, metrics, tf=3):
     n_hold = sum(1 for a in actions if a["action"] == "hold")
     n_other = len(actions) - n_hold
 
-    user = f"""今天是 {date}，SPY {tf} 分钟模拟盘已收盘。以下是今天的完整记录。
-
+    review_target = ("用决策当时可见的信息检查本轮策略。举出支持或反驳某条规则的记录，区分策略、执行与样本不足。"
+                     if strategy else "明天要执行的 3 条规则改进")
+    strategy_block = f"本轮实际策略：\n{strategy}\n" if strategy else ""
+    user = f"""今天是 {date}，SPY {tf} 分钟模拟盘已收盘。以下是今天的记录。
+{strategy_block}
 ## 当日行情
 开盘 {o:.2f}，最高 {hi:.2f}，最低 {lo:.2f}，收盘 {c:.2f}，较开盘 {(c / o - 1) * 100:+.2f}%，振幅 {(hi - lo) / o * 100:.2f}%，成交量 {vol:,}。
 买入持有基准（开盘买入、收盘卖出）：{(c / o - 1) * 100:+.2f}%。
@@ -330,7 +333,7 @@ def build_summary_messages(date, bars, env, actions, metrics, tf=3):
 ## 2. 逐笔交易复盘（入场依据是否成立、止损止盈与仓位是否合理、盈亏归因：策略还是运气）
 ## 3. 做对了什么、做错了什么（尽量具体到时间点）
 ## 4. 错过的机会与不该做的交易（包括一直 hold 的原因是否合理）
-## 5. 明天要执行的 3 条规则改进
+## 5. {review_target}
 ## 6. 一句话总结
 
 篇幅要求（重要）：全文控制在 1200~1800 字以内；第 2 节用紧凑表格每笔一行、评价不超过两句；只写最有价值的观察，不要复述上面已给出的全部数据。请简洁思考、直接动笔。

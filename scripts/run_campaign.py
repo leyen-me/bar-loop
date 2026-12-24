@@ -23,13 +23,14 @@ import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
 from sim.env import Dataset  # noqa: E402
 from sim.llm import LLMClient  # noqa: E402
-from sim.prompt import build_lessons_messages  # noqa: E402
+from sim.strategy import build_revision_messages, write_strategy  # noqa: E402
 
 
 def _load_json(path, default):
@@ -87,7 +88,7 @@ def write_campaign_summary(camp_dir, progress, min_wr, min_payoff):
             )
     lines += ["", "## 当前累计经验（experience.md）", ""]
     exp_path = os.path.join(camp_dir, "experience.md")
-    lines.append(open(exp_path, encoding="utf-8").read().strip() if os.path.exists(exp_path) else "（暂无）")
+    lines.append(Path(exp_path).read_text(encoding="utf-8").strip() if os.path.exists(exp_path) else "（暂无）")
     with open(os.path.join(camp_dir, "campaign_summary.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
 
@@ -103,8 +104,8 @@ def main():
     ap.add_argument("--min-win-rate", type=float, default=65.0)
     ap.add_argument("--min-payoff", type=float, default=1.5)
     ap.add_argument("--lessons-max-tokens", type=int, default=8192)
-    ap.add_argument("--lessons-style", choices=["wenyan", "wudao"], default="wenyan",
-                    help="悟道心得文风：wenyan=浅近文言（默认），wudao=现代汉语")
+    ap.add_argument("--lessons-style", choices=["strategy", "wenyan", "wudao"], default="strategy",
+                    help="策略文风：strategy=执行规则，wenyan=浅近文言，wudao=现代汉语")
     ap.add_argument("--out", default=None, help="战役目录（默认 runs/_campaign_<tf>m_<model>_agent）")
     args = ap.parse_args()
 
@@ -149,7 +150,7 @@ def main():
             attempt_dir = os.path.join(PROJECT_ROOT, "runs", f"{date}_{tf}m_{model_id}_agent_a{k:02d}")
             meta_path = os.path.join(attempt_dir, "meta.json")
             summary_path = os.path.join(attempt_dir, "summary.md")
-            exp = open(exp_path, encoding="utf-8").read().strip() if os.path.exists(exp_path) else None
+            exp = Path(exp_path).read_text(encoding="utf-8").strip() if os.path.exists(exp_path) else None
 
             if os.path.exists(meta_path) and os.path.exists(summary_path):
                 print(f"\n[{date} a{k:02d}] 复用已有结果: {os.path.basename(attempt_dir)}", flush=True)
@@ -179,15 +180,13 @@ def main():
 
             # 复盘 -> 与累计经验合并
             t_l = time.time()
-            resp = llm.chat(build_lessons_messages(date, summary_text, exp, style=args.lessons_style))
+            resp = llm.chat(build_revision_messages(attempt_dir, summary_text, m, args.lessons_style))
             lessons = (resp.get("content") or "").strip()
-            if not lessons:
-                raise RuntimeError(f"{date} a{k} 经验提炼返回为空（finish={resp.get('finish_reason')}）")
+            if not lessons or resp.get("finish_reason") == "length":
+                raise RuntimeError(f"{date} a{k} 未获得完整策略（finish={resp.get('finish_reason')}）")
             lessons_name = f"lessons_{date}_a{k:02d}.md"
-            with open(os.path.join(camp_dir, lessons_name), "w", encoding="utf-8") as f:
-                f.write(lessons + "\n")
-            with open(exp_path, "w", encoding="utf-8") as f:
-                f.write(lessons + "\n")
+            write_strategy(os.path.join(camp_dir, lessons_name), lessons)
+            write_strategy(exp_path, lessons)
 
             passed, detail = evaluate(m, args.min_win_rate, args.min_payoff)
             record = {

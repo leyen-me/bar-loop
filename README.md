@@ -106,7 +106,7 @@ python scripts/run_sim.py --date 2023-12-01 --timeframe 5   # 换周期（数据
 python -m unittest discover -s tests                        # 撮合规则单测
 ```
 
-模型接入：不依赖任何 agent 框架，用标准库直接调用 OpenAI 兼容接口 `/chat/completions`；地址/key 读取 `~/.config/opencode/opencode.json` 里的 `llama` provider，可用 `SIM_LLM_BASE_URL` / `SIM_LLM_API_KEY` / `SIM_LLM_MODEL` 覆盖。每步都是无状态的单轮调用（系统提示 + 当日静态信息作为固定前缀），agent 不能读文件、不能访问未来数据。
+模型接入：不依赖任何 agent 框架，用标准库直接调用 OpenAI 兼容接口 `/chat/completions`；地址/key 读取 `~/.config/opencode/opencode.json` 里的 `llama` provider，可用 `SIM_LLM_BASE_URL` / `SIM_LLM_API_KEY` / `SIM_LLM_MODEL` 覆盖。v1 的每步都是无状态的单轮调用（系统提示 + 当日静态信息作为固定前缀），agent 不能读文件、不能访问未来数据。
 
 ### 模拟撮合规则（`sim/env.py`）
 
@@ -132,7 +132,7 @@ python -m unittest discover -s tests                        # 撮合规则单测
 
 ## v2：tool-call agent（`scripts/run_agent.py`）
 
-v1 的 agent 每根 bar 只能返回一个 JSON 指令（`run_sim.py`）；v2 改成真正的 function calling：每根 bar 收盘后 agent 在一个多轮工具循环里自主决策，直到它不再调用工具为止（上限 `--max-tool-steps`，默认 8 轮）。
+v1 的 agent 每根 bar 只能返回一个 JSON 指令（`run_sim.py`）；v2 在同一交易日维护一条连续的 function-calling 会话。每根收盘后追加行情 user 消息，assistant 可调用多个工具，每个 tool 回执用 tool_call_id 对应调用。下一根继续已有会话。每根最多 `--max-tool-steps` 轮响应（默认 8）；上下文接近预算时按完整行情轮次移出最早历史，保留系统提示与本根工具链。
 
 ```powershell
 python scripts/run_agent.py --date 2023-12-01
@@ -165,9 +165,9 @@ python scripts/run_agent.py --date 2023-12-01 --experience-file runs/..._loop/ex
 
 ## 多日战役（`scripts/run_campaign.py`）
 
-从 `--start` 起逐交易日推进（周末/休市按本地数据自动跳过）：每天内循环“注入累计心得跑一轮 → 复盘 → 提炼并与累计心得融合”，**达标或无交易（空仓）**才进入下一交易日；心得 `experience.md` 跨日累计，昨日盘后的领悟第二天开盘即生效。用满 `--max-attempts` 仍未达标则记录后进入下一天。
+从 `--start` 起逐交易日推进。每轮把实际执行的策略保存为 `experience_in.md`；收盘后模型读取该版本、成交明细、工具回执、风险收益指标和复盘，写出完整的下一版策略。默认用可观察的条件、动作和失效条件表达。证据不足时可以沿用原版。下一轮在逐根决策消息中收到这份策略；系统层的交易规则、仓位限制和工具协议固定。
 
-经验不是分点规则，而是一段 **“悟道”式心得**：默认浅近文言（`--lessons-style wenyan`，2~5 句、50~140 字，如“势顺则持，势败则走；止损既定，勿数移之；手闲则妄动，妄动则损”），也可选现代汉语第一人称（`--lessons-style wudao`）。每轮把已有心得与本次复盘**融成一段新心得**：点透反复栽跟头的病根与对治之道，而非罗列操作手册；注入 agent 时位于系统提示词的“# 悟道”区块。
+策略通过 `experience.md` 跨日传递，每个版本另存为 `lessons_<date>_aNN.md`。同日重试用于练习；跨日表现才提供迁移证据。空仓或达标会进入下一日，用尽尝试次数也会推进。空仓通过只是既有流程的推进条件。
 
 ```powershell
 python scripts/run_campaign.py --start 2023-12-02 --days 5 --max-attempts 15
@@ -193,7 +193,7 @@ python scripts/run_loop.py --date 2023-12-01 --agent --max-attempts 15
 
 机制：
 - 每次尝试是一次完整的 `run_agent.py`（`--agent`）或 `run_sim.py`，输出到 `runs/<date>_<tf>m_<model>_agent_aNN/`，看板可直接回看。已存在的 `_aNN` 会被复用，支持断点续跑。
-- 复盘 → 心得由“交易教练”提示词完成：融成一段 2~5 句的悟道式心得（默认浅近文言，禁止编号/列表/小标题），**禁止写入具体价位、具体时点行情等事后信息**，不设精确阈值；仓位三档由系统规定，不在心得里复述。
+- `--agent` 使用与多日战役相同的策略修订器。默认输出执行规则，兼容 `wenyan`、`wudao` 两种文风。历史心得文件也可以作为首轮输入。
   - 注意：在同一个交易日上反复迭代本质上仍是对这一天的过拟合；`run_campaign.py` 的跨日战役才是更接近实盘的检验方式。
 - 循环产物在 `runs/..._agent_loop/`：`experience.md`（当前累计心得）、`lessons_aNN.md`（每次提炼的教训）、`progress.json`、`loop_summary.md`（进度表）。
 
@@ -211,7 +211,7 @@ python scripts/serve_dashboard.py --port 9000
 - 顶部：运行选择（运行中优先）、订阅状态、进度（第几根 / 共几根）
 - KPI：权益、净盈亏、买入持有基准、现金、持仓（含止损止盈与浮盈）、交易数/胜率、**盈亏比**（平均盈利 / 平均亏损）、**夏普率**（逐 bar 权益收益率年化：`mean/std × sqrt(252 × 每日bar数)`，无风险利率取 0）、最大回撤、手续费；运行中或旧版 `meta.json` 缺字段时由前端即时计算
 - 3 分钟 K 线图（Canvas 手绘，无外部 CDN）：蜡烛 + 成交量、持仓/挂单的止损止盈虚线、开平仓标记、最后价线、鼠标悬停明细
-- 决策流：逐根实时推送，hold 折叠为一行；开平仓/挂单/改单/撤单展开显示理由、环境反馈，思考过程可展开
+- 决策对话按时间顺序追加系统、行情、助手调用与工具回执。每条消息落盘至 `chat.jsonl` 后随 SSE 更新，可展开原始内容、参数、被动成交和思考过程；查看历史时保留阅读位置。旧运行展示已有日志。
 - 权益曲线、成交明细（收盘后 `trades.csv`）、收盘复盘（`summary.md` 渲染）
 
 接口：`GET /api/runs`、`GET /api/run/<name>/snapshot`、`GET /api/run/<name>/stream`（SSE，`event: state`，文件变化即推送，10 秒心跳保活）。

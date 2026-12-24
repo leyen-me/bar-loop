@@ -20,7 +20,7 @@ from urllib.parse import unquote, urlparse
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INDEX_HTML = os.path.join(PROJECT_ROOT, "dashboard", "index.html")
-WATCH_FILES = ("decisions.jsonl", "trades.csv", "equity.csv", "summary.md", "meta.json")
+WATCH_FILES = ("chat.jsonl", "decisions.jsonl", "trades.csv", "equity.csv", "summary.md", "meta.json")
 
 
 def _read_json(path, default=None):
@@ -145,6 +145,26 @@ def _short_action(d):
     return action
 
 
+def recorded_chat(run_dir, decisions):
+    path = os.path.join(run_dir, "chat.jsonl")
+    if os.path.isfile(path):
+        return _read_jsonl(path)
+    # Old runs have no wire transcript. Present only content actually recorded.
+    chat = []
+    for d in decisions:
+        stamp = {"idx": d.get("idx"), "time": d.get("time_et")}
+        if d.get("prompt_user"):
+            chat.append({**stamp, "role": "user", "content": d["prompt_user"], "notices": d.get("notices")})
+        for tool in d.get("tools") or []:
+            chat.append({**stamp, "role": "record", "name": tool.get("name"),
+                         "arguments": tool.get("arguments"), "content": tool.get("result")})
+        text = d.get("raw_content")
+        chat.append({**stamp, "role": ("event" if "达到最大工具步数" in (text or "") else "assistant") if text else "record",
+                     "content": text or (d.get("decision") or {}).get("reason") or "",
+                     "reasoning": d.get("reasoning")})
+    return chat
+
+
 def load_run(runs_dir, name):
     run_dir = os.path.join(runs_dir, name)
     dec = _read_jsonl(os.path.join(run_dir, "decisions.jsonl"))
@@ -189,7 +209,7 @@ def load_run(runs_dir, name):
         total_bars = meta.get("bars")
 
     # 上下文占用（tokens）：最近一次请求的 messages 全量大小 vs 模型上下文窗口（默认 1,048,576）
-    ctx_limit = (meta or {}).get("context_limit") or 1048576
+    ctx_limit = (meta or {}).get("context_limit") or (dec[-1].get("context_limit") if dec else None) or 1048576
     ctx_series = [a.get("context_tokens") or 0 for a in actions]
     ctx_cur = ctx_series[-1] if ctx_series else 0
     ctx_max = max(ctx_series) if ctx_series else 0
@@ -202,6 +222,7 @@ def load_run(runs_dir, name):
     }
     return {
         "context": context,
+        "chat": recorded_chat(run_dir, dec),
         "name": name,
         "status": "finished" if meta else "running",
         "bars": bars,

@@ -25,13 +25,22 @@ from sim.exchange import Exchange  # noqa: E402
 from sim.llm import DEFAULT_MODEL, LLMClient  # noqa: E402
 from sim.metrics import compute_metrics  # noqa: E402
 from sim.prompt import build_day_context, build_summary_messages  # noqa: E402
-from sim.prompt_agent import build_agent_bar_prompt, build_agent_system_prompt, format_notice_block  # noqa: E402
+from sim.prompt_agent import INITIAL_STRATEGY, build_agent_bar_prompt, build_agent_system_prompt, format_notice_block  # noqa: E402
 from sim.tools import TOOL_SCHEMAS, BarProvider, ToolBox  # noqa: E402
 
 TRADE_COLS = ["no", "side", "qty", "entry_time", "entry_price", "exit_time", "exit_price",
               "exit_reason", "stop_loss", "take_profit", "init_stop_loss", "init_take_profit",
               "gross_pnl", "fees", "net_pnl"]
 MUTATING = ("place_order", "modify_order", "cancel_order", "cancel_all", "close_position")
+
+
+def _log_args(arguments):
+    """工具执行层已返回参数错误；日志仍需记录这一步。"""
+    try:
+        parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def _summarize_tools(tool_log, final_text):
@@ -46,10 +55,7 @@ def _summarize_tools(tool_log, final_text):
     # 主决策优先取“成功”的那次调用；全部失败时才取第一次（卡片显示被拒）
     good = [t for t in mut if _ok(t)]
     first = good[0] if good else mut[0]
-    try:
-        a = json.loads(first["arguments"]) if isinstance(first["arguments"], str) else dict(first["arguments"])
-    except Exception:
-        a = {}
+    a = _log_args(first["arguments"])
     name = first["name"]
     dec = {"reason": str(a.get("reason") or final_text or "")[:300]}
     if name == "place_order":
@@ -88,6 +94,21 @@ def _summarize_tools(tool_log, final_text):
     return dec, ok, msg
 
 
+def trim_history(messages, budget):
+    """Drop whole past bar turns, keeping system and the active tool chain together."""
+    sizes = [len(json.dumps(m, ensure_ascii=False).encode("utf-8")) + 16 for m in messages]
+    size = sum(sizes)
+    starts = [i for i, m in enumerate(messages) if m["role"] == "user"]
+    cut = 1
+    for next_turn in starts[1:]:
+        if size <= budget:
+            break
+        size -= sum(sizes[cut:next_turn])
+        cut = next_turn
+    del messages[1:cut]
+    return sum(i < cut for i in starts)
+
+
 def main():
     ap = argparse.ArgumentParser(description="单日 tool-call agent 模拟盘")
     ap.add_argument("--date", required=True)
@@ -121,14 +142,13 @@ def main():
     if args.experience_file and os.path.exists(args.experience_file):
         with open(args.experience_file, encoding="utf-8") as f:
             experience = f.read().strip() or None
-        if experience:
-            with open(os.path.join(out_dir, "experience_in.md"), "w", encoding="utf-8") as f:
-                f.write(experience + "\n")
+    with open(os.path.join(out_dir, "experience_in.md"), "w", encoding="utf-8") as f:
+        f.write((experience or INITIAL_STRATEGY) + "\n")
 
     ex = Exchange(bars, capital=args.capital)
     toolbox = ToolBox(ex, BarProvider(), tf_minutes=tf)
     day_ctx = build_day_context(ds, date, bars)
-    system_prompt = build_agent_system_prompt(day_ctx, tf=tf, n_bars=len(bars), experience=experience, capital=args.capital)
+    system_prompt = build_agent_system_prompt(day_ctx, tf=tf, n_bars=len(bars), capital=args.capital, max_tool_steps=args.max_tool_steps)
 
     print(f"=== [tool-call agent] {date} | SPY {tf}m | {n} 根 K 线 | 初始 ${args.capital:,.0f} | "
           f"{provider}/{model_id} | 经验注入: {'是' if experience else '否'} ===", flush=True)
@@ -175,7 +195,18 @@ def main():
         return {"cash": round(ex.cash, 2), "equity": round(ex.equity(bar["close"]), 2),
                 "position": pos, "pending": pending, "orders": orders}
 
+    messages = [{"role": "system", "content": system_prompt}]
+    # UTF-8 byte size is a conservative proxy when the remote tokenizer is unavailable.
+    schema_bytes = len(json.dumps(TOOL_SCHEMAS, ensure_ascii=False).encode("utf-8"))
+    history_budget = llm.context_limit - args.max_tokens - schema_bytes - 256
+    chat_file = open(os.path.join(out_dir, "chat.jsonl"), "w", encoding="utf-8")
+
+    def log_message(message, idx=None, clock=None, **display):
+        chat_file.write(json.dumps({"idx": idx, "time": clock, **message, **display}, ensure_ascii=False) + "\n")
+        chat_file.flush()
+
     try:
+        log_message(messages[0])
         for i, bar in enumerate(bars):
             events = ex.process_bar(i, bar)
             eq = ex.equity(bar["close"])
@@ -194,18 +225,25 @@ def main():
                     print(f"[{i + 1:03d}/{n}] {bar['time']} 收盘: {e}", flush=True)
                 equity_rows[-1].update({"cash": round(ex.cash, 2), "position_qty": 0,
                                         "equity": round(ex.cash, 2), "realized_pnl": round(ex.realized, 2)})
+                log_message({"role": "event", "content": "\n".join([*events, *settle_ev]) or "收盘结算完成"}, i, bar["time"])
                 break
 
             notices = list(ex.notices)  # 被动成交/挂单触发等结构化事件（在 agent 操作之前发生）
             notice_block = format_notice_block(notices)
             user_prompt = build_agent_bar_prompt(ex, bars, i, tf, notes, notice_block=notice_block, recent_n=args.recent)
-            messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}]
+            user_prompt = f"【本轮策略】\n{experience or INITIAL_STRATEGY}\n\n{user_prompt}"
+            market_message = {"role": "user", "content": user_prompt}
+            messages.append(market_message)
+            log_message(market_message, i, bar["time"], notices=notices)
             tool_log, reasoning_parts, final_text = [], [], ""
             bar_lat = 0.0
             bar_usage = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
             steps_used = 0
             ctx_tokens = 0  # 本 bar 最后一次请求的上下文大小（messages 全量 tokens，即真实“上下文占用”）
             for step in range(args.max_tool_steps):
+                removed = trim_history(messages, history_budget)
+                if removed:
+                    log_message({"role": "event", "content": f"上下文已移出最早的 {removed} 个行情轮次"}, i, bar["time"])
                 resp = llm.chat(messages, tools=TOOL_SCHEMAS, tool_choice="auto")
                 steps_used += 1
                 bar_lat += resp["latency_s"]
@@ -223,15 +261,19 @@ def main():
                     assistant["tool_calls"] = [{"id": t["id"], "type": "function",
                                                 "function": {"name": t["name"], "arguments": t["arguments"]}} for t in tcs]
                 messages.append(assistant)
+                log_message(assistant, i, bar["time"], reasoning=resp.get("reasoning") or "")
                 if not tcs:
                     final_text = resp.get("content") or ""
                     break
                 for tc in tcs:
                     result = toolbox.execute(tc["name"], tc["arguments"], i, bar)
-                    messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
+                    reply = {"role": "tool", "tool_call_id": tc["id"], "content": result}
+                    messages.append(reply)
+                    log_message(reply, i, bar["time"], name=tc["name"])
                     tool_log.append({"step": step, "name": tc["name"], "arguments": tc["arguments"], "result": result})
             else:
-                final_text = (final_text or "（达到最大工具步数上限，本根结束）")
+                final_text = "达到最大工具步数上限，本根结束"
+                log_message({"role": "event", "content": final_text}, i, bar["time"])
 
             for k in ("prompt_tokens", "completion_tokens", "cached_tokens"):
                 total_usage[k] += bar_usage[k]
@@ -242,7 +284,7 @@ def main():
                 params = " ".join(f"{k}={dec[k]}" for k in ("qty", "limit_price", "stop_loss", "take_profit", "order_id")
                                   if dec.get(k) is not None)
                 notes.append(f"{bar['time']} {dec['action']} {params}".strip() + f"｜{msg[:90]}｜理由: {dec.get('reason', '')[:80]}")
-                actions.append({"idx": i, "time": bar["time"], "action": dec["action"], "ok": ok, "msg": msg,
+            actions.append({"idx": i, "time": bar["time"], "action": dec["action"], "ok": ok, "msg": msg,
                                 "reason": dec.get("reason", ""), "decision": dec})
 
             rec = {
@@ -259,11 +301,8 @@ def main():
 
             shown = []
             for t in tool_log:
-                if t["name"] in MUTATING or t["name"] == "cancel_all":
-                    try:
-                        a = json.loads(t["arguments"]) if isinstance(t["arguments"], str) else {}
-                    except Exception:
-                        a = {}
+                if t["name"] in MUTATING:
+                    a = _log_args(t["arguments"])
                     tag = a.get("order_type") or a.get("order_id") or ""
                     shown.append(f"{t['name']}({a.get('side', '')}{' ' + str(tag) if tag else ''} {a.get('qty', '') or ''})"
                                  .replace("  ", " ").strip())
@@ -271,6 +310,7 @@ def main():
             print(f"[{i + 1:03d}/{n}] {bar['time']} c={bar['close']:.2f} eq=${eq:,.2f} | {summary_line} | "
                   f"steps={steps_used} {bar_lat:.1f}s" + (f" | {'；'.join(events)}" if events else ""), flush=True)
     finally:
+        chat_file.close()
         f_dec.close()
 
     elapsed = time.time() - t_start
@@ -292,7 +332,7 @@ def main():
                    "commission_per_share": ex.commission_per_share, "commission_min": ex.commission_min,
                    "max_leverage": ex.max_leverage, "temperature": args.temperature, "max_tokens": args.max_tokens,
                    "recent_bars": args.recent, "max_tool_steps": args.max_tool_steps},
-        "metrics": metrics, "usage": total_usage, "bars": n, "decisions": len(actions),
+        "metrics": metrics, "usage": total_usage, "bars": n, "decisions": sum(a["action"] != "hold" for a in actions),
         "elapsed_s": round(elapsed, 1), "experience_used": bool(experience),
         "context_limit": llm.context_limit,
         "context": {"limit": llm.context_limit, "max_tokens": max_context,
@@ -302,7 +342,7 @@ def main():
     if not args.no_summary:
         print("\n生成收盘复盘 ...", flush=True)
         env_like = SimpleNamespace(capital=args.capital, total_fees=ex.total_fees, trades=ex.trades)
-        msgs = build_summary_messages(date, bars, env_like, actions, metrics, tf=tf)
+        msgs = build_summary_messages(date, bars, env_like, actions, metrics, tf=tf, strategy=experience or INITIAL_STRATEGY)
         try:
             sresp = llm.chat(msgs, max_tokens=16384)
             with open(os.path.join(out_dir, "summary.md"), "w", encoding="utf-8") as f:
