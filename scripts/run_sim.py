@@ -261,7 +261,7 @@ def main():
         print("\n生成收盘复盘 ...", flush=True)
         msgs = build_summary_messages(date, bars, env, actions, metrics, tf=tf)
         try:
-            sresp = llm.chat(msgs, max_tokens=4096)
+            sresp = llm.chat(msgs, max_tokens=16384)
             with open(os.path.join(out_dir, "summary.md"), "w", encoding="utf-8") as f:
                 f.write(sresp["content"].strip() + "\n")
             su = sresp.get("usage") or {}

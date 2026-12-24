@@ -24,6 +24,7 @@ trading/
 │   ├── download_spy_daily.py
 │   ├── resample_spy.py
 │   ├── run_sim.py
+│   ├── write_summary.py           #   用已有产物重新生成收盘复盘（不重跑交易）
 │   └── serve_dashboard.py
 ├── tests/
 │   └── test_env.py                # 撮合规则单元测试
@@ -119,6 +120,8 @@ python -m unittest discover -s tests                        # 撮合规则单测
 | `equity.csv` | 逐根 K 线权益曲线 |
 | `summary.md` | 收盘后 agent 自写的复盘 |
 | `meta.json` | 参数、指标、token 用量、耗时 |
+
+> 复盘由推理模型生成，会先消耗大量 reasoning token；提示词已限制篇幅（约 1200~1800 字），`max_tokens` 给到 16384。若 `summary.md` 被截断，可用 `python scripts/write_summary.py --run runs/<dir>` 只重新生成复盘，不重跑交易。
 
 ## 实时看板
 
