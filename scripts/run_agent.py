@@ -26,7 +26,7 @@ from sim.exchange import Exchange  # noqa: E402
 from sim.llm import DEFAULT_MODEL, LLMClient  # noqa: E402
 from sim.metrics import compute_metrics  # noqa: E402
 from sim.prompt import build_day_context, build_summary_messages  # noqa: E402
-from sim.prompt_agent import INITIAL_STRATEGY, build_agent_bar_prompt, build_agent_system_prompt, format_notice_block  # noqa: E402
+from sim.prompt_agent import INITIAL_STRATEGY, build_agent_bar_prompt, build_agent_system_prompt  # noqa: E402
 from sim.tools import TOOL_SCHEMAS, BarProvider, ToolBox  # noqa: E402
 
 TRADE_COLS = ["no", "side", "qty", "entry_time", "entry_price", "exit_time", "exit_price",
@@ -119,7 +119,7 @@ def main():
     ap.add_argument("--capital", type=float, default=10000.0)
     ap.add_argument("--out", default=None, help="输出目录（默认 runs/<date>_<tf>m_<model>_agent）")
     ap.add_argument("--max-tool-steps", type=int, default=8, help="每根 K 线最多几轮工具调用")
-    ap.add_argument("--recent", type=int, default=20, help="上下文里最近 K 线根数")
+    ap.add_argument("--recent", type=int, default=20, help="兼容保留：旧版逐根注入的最近 K 线根数（现由 get_bars 自查）")
     ap.add_argument("--max-tokens", type=int, default=4096)
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--timeout", type=float, default=300.0)
@@ -150,7 +150,9 @@ def main():
     ex = Exchange(bars, capital=args.capital)
     toolbox = ToolBox(ex, BarProvider(), tf_minutes=tf)
     day_ctx = build_day_context(ds, date, bars)
-    system_prompt = build_agent_system_prompt(day_ctx, tf=tf, n_bars=len(bars), capital=args.capital, max_tool_steps=args.max_tool_steps)
+    system_prompt = build_agent_system_prompt(day_ctx, tf=tf, n_bars=len(bars), capital=args.capital,
+                                              max_tool_steps=args.max_tool_steps,
+                                              strategy=experience or INITIAL_STRATEGY)
 
     print(f"=== [tool-call agent] {date} | SPY {tf}m | {n} 根 K 线 | 初始 ${args.capital:,.0f} | "
           f"{provider}/{model_id} | 经验注入: {'是' if experience else '否'} ===", flush=True)
@@ -170,7 +172,7 @@ def main():
 
     n_trades_written = 0
     f_dec = open(os.path.join(out_dir, "decisions.jsonl"), "w", encoding="utf-8")
-    equity_rows, actions, notes = [], [], []
+    equity_rows, actions = [], []
     total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
     max_context = 0  # 全天单次请求的最大上下文占用（tokens）
     t_start = time.time()
@@ -231,10 +233,7 @@ def main():
                 break
 
             notices = list(ex.notices)  # 被动成交/挂单触发等结构化事件（在 agent 操作之前发生）
-            notice_block = format_notice_block(notices)
-            user_prompt = build_agent_bar_prompt(ex, bars, i, tf, notes, notice_block=notice_block, recent_n=args.recent)
-            user_prompt = f"【本轮策略】\n{experience or INITIAL_STRATEGY}\n\n{user_prompt}"
-            market_message = {"role": "user", "content": user_prompt}
+            market_message = {"role": "user", "content": build_agent_bar_prompt(bar)}  # 只推当前 K 线，其余由工具自查
             messages.append(market_message)
             log_message(market_message, i, bar["time"], notices=notices)
             tool_log, reasoning_parts, final_text = [], [], ""
@@ -282,10 +281,6 @@ def main():
 
             dec, ok, msg = _summarize_tools(tool_log, final_text)
             state = snapshot_state(i, bar)
-            if dec["action"] != "hold":
-                params = " ".join(f"{k}={dec[k]}" for k in ("qty", "limit_price", "stop_loss", "take_profit", "order_id")
-                                  if dec.get(k) is not None)
-                notes.append(f"{bar['time']} {dec['action']} {params}".strip() + f"｜{msg[:90]}｜理由: {dec.get('reason', '')[:80]}")
             actions.append({"idx": i, "time": bar["time"], "action": dec["action"], "ok": ok, "msg": msg,
                                 "reason": dec.get("reason", ""), "decision": dec})
 
@@ -295,7 +290,7 @@ def main():
                 "state": state, "decision": dec, "accepted": ok, "env_msg": msg,
                 "reasoning": "\n---\n".join(reasoning_parts), "raw_content": final_text,
                 "notices": notices, "events": list(events), "tool_steps": steps_used, "tools": tool_log,
-                "usage": bar_usage, "latency_s": round(bar_lat, 2), "prompt_user": user_prompt,
+                "usage": bar_usage, "latency_s": round(bar_lat, 2), "prompt_user": market_message["content"],
                 "context_tokens": ctx_tokens, "context_limit": llm.context_limit,
             }
             f_dec.write(json.dumps(rec, ensure_ascii=False) + "\n")

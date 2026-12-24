@@ -72,8 +72,11 @@ class AgentLoopTest(unittest.TestCase):
             self.assertIn(INITIAL_STRATEGY, revisions[0])
             self.assertIn("参数必须是 JSON 对象", revisions[0])
             self.assertIn(revision, revisions[1])
-            self.assertEqual(systems[0], systems[1])
-            self.assertNotIn(revision, systems[1])
+            # 策略在系统提示词中（day2 换成修订后的版本）；逐 bar 用户消息只有当前 K 线
+            self.assertIn("【本轮策略】", systems[0])
+            self.assertIn(INITIAL_STRATEGY, systems[0])
+            self.assertNotIn(revision, systems[0])
+            self.assertIn(revision, systems[1])
             day2 = next((Path(tmp)/"runs").glob(dates[1]+"*"))
             self.assertEqual((day2/"experience_in.md").read_text(encoding="utf-8").strip(), revision)
             self.assertEqual(next_turns, [["system", "user", "assistant", "tool", "assistant", "user"]]*2)
@@ -82,5 +85,8 @@ class AgentLoopTest(unittest.TestCase):
                              ["system", "user", "assistant", "tool", "assistant", "user", "assistant", "event"])
             self.assertEqual(chat[2]["tool_calls"][0]["id"], chat[3]["tool_call_id"])
             record = json.loads((day2/"decisions.jsonl").read_text(encoding="utf-8").splitlines()[0])
-            self.assertIn(revision, record["prompt_user"])
+            self.assertEqual(record["prompt_user"],
+                             "【当前 K 线】09:30 ET  开 100.00  高 101.00  低 99.00  收 100.00  量 100")
+            for hidden in ("本轮策略", "账户与持仓", "你之前的操作", "下一步", revision):
+                self.assertNotIn(hidden, record["prompt_user"])
             self.assertFalse(record["accepted"])

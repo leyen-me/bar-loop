@@ -120,7 +120,7 @@ bar-loop/
 
 ## 模拟盘：v2 tool-call agent（`scripts/run_agent.py`）
 
-在同一交易日维护一条连续的 function-calling 会话。每根 K 线收盘后追加行情 user 消息，assistant 可调用多个工具，tool 回执用 `tool_call_id` 对应；下一根继续已有会话。每根最多 `--max-tool-steps` 轮响应（默认 8）；上下文接近预算时按完整行情轮次移出最早历史，保留系统提示与本根工具链。模型必须通过工具下单，不能读文件，也拿不到未来数据。
+在同一交易日维护一条连续的 function-calling 会话。系统提示词固定本轮策略、工具协议、撮合与风控规则以及昨日/历史背景；每根 K 线收盘后追加的 user 消息**只有当前 K 线本身**（时间、开高低收、成交量）。账户与持仓、挂单、购买力、被动成交通知由 agent 每根先调用 `get_state` 自查，历史与更大周期结构用 `get_bars` 查询。assistant 可调用多个工具，tool 回执用 `tool_call_id` 对应；下一根继续已有会话。每根最多 `--max-tool-steps` 轮响应（默认 8）；上下文接近预算时按完整行情轮次移出最早历史，保留系统提示与本根工具链。模型必须通过工具下单，不能读文件，也拿不到未来数据。
 
 ```powershell
 python scripts/run_agent.py --date 2023-12-04
@@ -139,7 +139,7 @@ python scripts/run_agent.py --date 2023-12-04 --experience-file runs/_campaign_3
 | `modify_order(order_id, price?, qty?)` | 修改未成交挂单的价格/数量 |
 | `cancel_order(order_id)` / `cancel_all()` | 撤单（OCO 同组一并撤） |
 | `close_position(qty?, reason)` | 市价平掉全部或部分持仓 |
-| `get_state()` | 查看账户、持仓与全部挂单 |
+| `get_state()` | 查看账户、持仓、全部挂单、购买力与本根 K 线的被动成交通知（每根应先调用） |
 
 ### 撮合规则（`sim/exchange.py`）
 
@@ -150,7 +150,7 @@ python scripts/run_agent.py --date 2023-12-04 --experience-file runs/_campaign_3
 - **手续费**：每次成交 `max($1, $0.005 × 股数)`；每笔减仓单独记一条成交并分摊手续费。
 - **购买力**：净头寸名义金额 + 在途开仓挂单名义金额 ≤ 2 × 当前权益。
 - **三档仓位**：以购买力上限（2 × 权益）为 100%，可选 30% / 50% / 100% 作为该方向总敞口目标；股数向下取整并扣除同向已有持仓/挂单。按档位计算的止损风险超过权益 2% 时逐档降级，最低档仍超标则放弃或减量。
-- **被动成交通知**：挂单/止损/止盈被行情触发、OCO 联动撤销、自动生成保护单等，会在下一根 K 线顶部以通知形式注入 agent，并记录到 `decisions.jsonl` 的 `notices` 字段。
+- **被动成交通知**：挂单/止损/止盈被行情触发、OCO 联动撤销、自动生成保护单等，会随 `get_state` 工具结果返回给 agent，并记录到 `decisions.jsonl` 的 `notices` 字段与 `chat.jsonl` 的展示元数据中（不占用逐 bar 的 user 消息）。
 
 ## 多日战役：策略修订闭环（`scripts/run_campaign.py`）
 
@@ -198,8 +198,8 @@ python scripts/run_sim.py --date 2023-12-04
 
 | 文件 | 内容 |
 |---|---|
-| `chat.jsonl` | v2 完整对话流：system / user 行情 / assistant（含 tool_calls、reasoning）/ tool 回执 / event，看板实时追加渲染 |
-| `decisions.jsonl` | 每根 K 线：行情、状态、提示词、原始回复、推理、工具调用、决策、环境反馈、被动成交通知、耗时与 token |
+| `chat.jsonl` | v2 完整对话流：system（含本轮策略）/ user 当前 K 线 / assistant（含 tool_calls、reasoning）/ tool 回执 / event，看板实时追加渲染 |
+| `decisions.jsonl` | 每根 K 线：行情、状态、本轮 user 消息、原始回复、推理、工具调用、决策、环境反馈、被动成交通知、耗时与 token |
 | `trades.csv` | 成交明细（方向、数量、进出场时间/价格、平仓原因、止损止盈、手续费、净盈亏）；运行中实时重写 |
 | `equity.csv` | 逐根 K 线权益曲线 |
 | `experience_in.md` | 本轮实际执行的策略版本 |

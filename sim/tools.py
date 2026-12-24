@@ -127,7 +127,7 @@ TOOL_SCHEMAS = [
         }, "required": ["reason"]}}},
     {"type": "function", "function": {
         "name": "get_state",
-        "description": "查看当前账户、持仓与全部挂单的最新状态。",
+        "description": "查看当前账户、持仓、全部挂单、购买力与本根 K 线的被动成交通知。每根 K 线收盘后应先调用一次。",
         "parameters": {"type": "object", "properties": {}}}},
 ]
 
@@ -190,4 +190,8 @@ class ToolBox:
         return ("成功：" if ok else "失败：") + msg
 
     def tool_get_state(self, i, bar):
-        return (f"当前 K 线：{bar['time']} ET，收盘 {bar['close']:.2f}\n" + self.ex.describe_account(bar["close"]))
+        out = f"当前 K 线：{bar['time']} ET，收盘 {bar['close']:.2f}\n" + self.ex.describe_account(bar["close"])
+        if self.ex.notices:
+            from .prompt_agent import format_notice_block
+            out += "\n\n" + format_notice_block(self.ex.notices)
+        return out
