@@ -90,6 +90,7 @@ def main():
     actions = []        # 结构化决策记录（给复盘用）
     action_log = []     # 给下一根 K 线提示词用的简短字符串
     total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
+    max_context = 0  # 全天单次请求的最大上下文占用（tokens）
     last_msg = None
     last_reject = None
     t_start = time.time()
@@ -173,6 +174,7 @@ def main():
             total_usage["prompt_tokens"] += pt
             total_usage["completion_tokens"] += ct
             total_usage["cached_tokens"] += cached
+            max_context = max(max_context, pt)
 
             rec = {
                 "idx": i, "time_et": bar["time"], "datetime_et": bar["et"],
@@ -191,6 +193,7 @@ def main():
                 "reasoning": resp["reasoning"], "raw_content": raw,
                 "parse_error": perr, "retry_used": retry_used,
                 "usage": usage, "latency_s": resp["latency_s"], "prompt_user": user_prompt,
+                "context_tokens": pt, "context_limit": llm.context_limit,
             }
             f_dec.write(json.dumps(rec, ensure_ascii=False) + "\n")
             f_dec.flush()
@@ -236,6 +239,9 @@ def main():
         "metrics": metrics, "usage": total_usage,
         "bars": n, "decisions": len(actions), "elapsed_s": round(elapsed, 1),
         "experience_used": bool(experience),
+        "context_limit": llm.context_limit,
+        "context": {"limit": llm.context_limit, "max_tokens": max_context,
+                    "remaining_at_max": llm.context_limit - max_context},
     }
 
     # ---- 收盘复盘 ----

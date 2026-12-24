@@ -29,6 +29,13 @@
   .dot.on{background:var(--green);box-shadow:0 0 8px rgba(34,197,94,.8)}
   .dot.off{background:var(--red)}
   .meta-line{color:var(--muted);font-size:12px;margin-bottom:12px}
+  .meta-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;margin-bottom:12px}
+  .meta-row .meta-line{margin-bottom:0;flex:1;min-width:280px}
+  .ctx{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+  .ctx .bar{width:110px;height:8px;border-radius:5px;background:#1e293b;overflow:hidden}
+  .ctx .bar i{display:block;height:100%;background:linear-gradient(90deg,#22c55e,#38bdf8);border-radius:5px;min-width:2px}
+  .ctx b{color:#e2e8f0;font-weight:600}
+  .ctx .rem{color:#4ade80} .ctx .peak{color:var(--dim)}
   .kpis{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:10px;margin-bottom:14px}
   .kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0;grid-column:span 2}
   .kpi.w3{grid-column:span 3}
@@ -97,7 +104,10 @@
   <select id="runSelect" title="选择运行"></select>
   <div class="conn"><span id="dot" class="dot"></span><span id="connText">连接中…</span></div>
 </header>
-<div class="meta-line" id="metaLine">加载中…</div>
+<div class="meta-row">
+  <div class="meta-line" id="metaLine">加载中…</div>
+  <div class="ctx" id="ctxMeter" title=""></div>
+</div>
 
 <section class="kpis" id="kpis"></section>
 
@@ -221,6 +231,21 @@ function render(){
     + (state.meta ? ` · 模型 ${state.meta.provider}/${state.meta.model} · 耗时 ${state.meta.elapsed_s}s` : " · 模型推理中");
   const badge = state.status === "running" ? '<span class="badge running">运行中</span>' : '<span class="badge finished">已收盘</span>';
   document.querySelector(".brand").innerHTML = `SPY 模拟盘 · 实时看板 ${badge}<small>SMC + 价格行为 · 逐 bar LLM 决策</small>`;
+
+  // 上下文窗口占用（最近一次请求的 messages 全量 tokens / 模型上下文上限）
+  const cx = state.context;
+  if (cx && cx.limit){
+    const pct = Math.max(0.3, Math.min(100, cx.pct_used));
+    const remPct = Math.max(0, 100 - cx.pct_used);
+    $("ctxMeter").innerHTML =
+      `<span title="柱长 = 当前上下文占用比例">上下文</span><div class="bar"><i style="width:${pct}%"></i></div>` +
+      `<span><b>${fmt(cx.tokens,0)}</b> / ${fmt(cx.limit,0)}</span>` +
+      `<span class="rem">剩余 ${fmt(cx.remaining,0)}（${remPct.toFixed(1)}%）</span>` +
+      `<span class="peak">峰值 ${fmt(cx.max_tokens,0)}（剩余 ${fmt(cx.remaining_at_max,0)}）｜累计 prompt ${fmt(cx.cum_prompt_tokens,0)}</span>`;
+    $("ctxMeter").title = `当前 ${cx.tokens} tokens（${cx.pct_used}%）/ 上限 ${cx.limit}；全天峰值 ${cx.max_tokens}；累计 prompt_tokens ${cx.cum_prompt_tokens}`;
+  } else {
+    $("ctxMeter").innerHTML = "";
+  }
 
   // KPIs
   let posTxt = "空仓", posSub = "等待机会";
@@ -557,7 +582,7 @@ function renderFeed(){
     if (a.action === "hold" && a.accepted !== false){
       html.push(`<div class="fi hold">
         <div class="row"><span class="t">${esc(a.time)}</span><span>观望</span><span class="r" title="${esc(a.reason)}">${esc(a.reason||"—")}</span>
-        <span class="lat">${a.latency_s!=null?a.latency_s+"s":""}</span></div>
+        <span class="lat">${a.latency_s!=null?a.latency_s+"s":""}${a.context_tokens?" · ctx "+fmt(a.context_tokens,0):""}</span></div>
         ${noticeHtml(a)}${reasonHtml(a)}${toolHtml(a)}
       </div>`);
       continue;
@@ -585,7 +610,7 @@ function renderFeed(){
     html.push(`<div class="fi ${esc(a.action)}${rej?" rejected":""}">
       <div class="fh"><span class="t">${esc(a.time)}</span><span class="tag">${esc(ACTION_LABEL[a.action]||a.action)}</span>
         <span class="qty">${esc(parts.join(" · "))}</span>${rej?'<span class="tag" style="background:rgba(239,68,68,.25);color:#fca5a5">被拒</span>':""}
-        <span class="lat">${a.latency_s!=null?a.latency_s+"s":""}</span></div>
+        <span class="lat">${a.latency_s!=null?a.latency_s+"s":""}${a.context_tokens?" · ctx "+fmt(a.context_tokens,0):""}</span></div>
       ${noticeHtml(a)}
       <div class="reason">${esc(a.reason||"")}</div>
       <div class="msg${(rej || /✗|被拒绝|失败|错误/.test(a.env_msg||""))?" rej":""}">${esc(a.env_msg||"")}</div>

@@ -139,6 +139,7 @@ def _short_action(d):
              "exit_reason": n.get("exit_reason"), "reduce_only": n.get("reduce_only")}
             for n in (d.get("notices") or [])
         ],
+        "context_tokens": d.get("context_tokens") if d.get("context_tokens") is not None else ((d.get("usage") or {}).get("prompt_tokens") or 0),
     }
     return action
 
@@ -185,7 +186,21 @@ def load_run(runs_dir, name):
     total_bars = None
     if meta:
         total_bars = meta.get("bars")
+
+    # 上下文占用（tokens）：最近一次请求的 messages 全量大小 vs 模型上下文窗口（默认 1,048,576）
+    ctx_limit = (meta or {}).get("context_limit") or 1048576
+    ctx_series = [a.get("context_tokens") or 0 for a in actions]
+    ctx_cur = ctx_series[-1] if ctx_series else 0
+    ctx_max = max(ctx_series) if ctx_series else 0
+    ctx_cum = sum(((d.get("usage") or {}).get("prompt_tokens") or 0) for d in dec)
+    context = {
+        "limit": ctx_limit, "tokens": ctx_cur, "max_tokens": ctx_max,
+        "remaining": ctx_limit - ctx_cur, "remaining_at_max": ctx_limit - ctx_max,
+        "pct_used": round(ctx_cur / ctx_limit * 100, 3) if ctx_limit else 0,
+        "cum_prompt_tokens": ctx_cum,
+    }
     return {
+        "context": context,
         "name": name,
         "status": "finished" if meta else "running",
         "bars": bars,

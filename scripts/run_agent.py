@@ -136,6 +136,7 @@ def main():
     f_dec = open(os.path.join(out_dir, "decisions.jsonl"), "w", encoding="utf-8")
     equity_rows, actions, notes = [], [], []
     total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
+    max_context = 0  # 全天单次请求的最大上下文占用（tokens）
     t_start = time.time()
 
     def snapshot_state(state_idx, bar):
@@ -186,6 +187,7 @@ def main():
             bar_lat = 0.0
             bar_usage = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
             steps_used = 0
+            ctx_tokens = 0  # 本 bar 最后一次请求的上下文大小（messages 全量 tokens，即真实“上下文占用”）
             for step in range(args.max_tool_steps):
                 resp = llm.chat(messages, tools=TOOL_SCHEMAS, tool_choice="auto")
                 steps_used += 1
@@ -193,6 +195,8 @@ def main():
                 if resp.get("reasoning"):
                     reasoning_parts.append(resp["reasoning"])
                 u = resp.get("usage") or {}
+                ctx_tokens = u.get("prompt_tokens", 0) or 0
+                max_context = max(max_context, ctx_tokens)
                 bar_usage["prompt_tokens"] += u.get("prompt_tokens", 0) or 0
                 bar_usage["completion_tokens"] += u.get("completion_tokens", 0) or 0
                 bar_usage["cached_tokens"] += (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0
@@ -231,6 +235,7 @@ def main():
                 "reasoning": "\n---\n".join(reasoning_parts), "raw_content": final_text,
                 "notices": notices, "events": list(events), "tool_steps": steps_used, "tools": tool_log,
                 "usage": bar_usage, "latency_s": round(bar_lat, 2), "prompt_user": user_prompt,
+                "context_tokens": ctx_tokens, "context_limit": llm.context_limit,
             }
             f_dec.write(json.dumps(rec, ensure_ascii=False) + "\n")
             f_dec.flush()
@@ -277,6 +282,9 @@ def main():
                    "recent_bars": args.recent, "max_tool_steps": args.max_tool_steps},
         "metrics": metrics, "usage": total_usage, "bars": n, "decisions": len(actions),
         "elapsed_s": round(elapsed, 1), "experience_used": bool(experience),
+        "context_limit": llm.context_limit,
+        "context": {"limit": llm.context_limit, "max_tokens": max_context,
+                    "remaining_at_max": llm.context_limit - max_context},
     }
 
     if not args.no_summary:

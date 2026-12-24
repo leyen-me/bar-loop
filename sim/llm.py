@@ -36,12 +36,32 @@ def resolve_endpoint(model=None):
     return base_url.rstrip("/"), api_key or "", provider, model
 
 
+def resolve_context_limit(provider=None, model=None):
+    """上下文窗口大小（tokens）：环境变量 SIM_CONTEXT_LIMIT > opencode.json 的 models.<id>.limit.context > 1,048,576。"""
+    if os.environ.get("SIM_CONTEXT_LIMIT"):
+        try:
+            return int(os.environ["SIM_CONTEXT_LIMIT"])
+        except ValueError:
+            pass
+    try:
+        with open(OPENCODE_CONFIG, encoding="utf-8") as f:
+            cfg = json.load(f)
+        p = cfg.get("providers", {}).get(provider or DEFAULT_PROVIDER, {})
+        c = ((p.get("models") or {}).get(model or "", {}).get("limit") or {}).get("context")
+        if c:
+            return int(c)
+    except Exception:
+        pass
+    return 1048576
+
+
 class LLMClient:
     def __init__(self, model=None, base_url=None, api_key=None, temperature=0.0,
                  max_tokens=4096, timeout=300, max_retries=4):
         r_url, r_key, self.provider, self.model = resolve_endpoint(model)
         self.base_url = (base_url or r_url).rstrip("/")
         self.api_key = api_key or r_key
+        self.context_limit = resolve_context_limit(self.provider, self.model)
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.timeout = timeout
