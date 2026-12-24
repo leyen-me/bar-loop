@@ -83,6 +83,7 @@ def _write_summary_md(loop_dir, progress, args):
 def main():
     ap = argparse.ArgumentParser(description="经验回灌循环，直到胜率/盈亏比达标")
     ap.add_argument("--date", required=True)
+    ap.add_argument("--agent", action="store_true", help="使用 v2 tool-call agent（run_agent.py）；默认 v1 run_sim.py")
     ap.add_argument("--timeframe", type=int, default=3)
     ap.add_argument("--model", default=None)
     ap.add_argument("--capital", type=float, default=10000.0)
@@ -95,7 +96,8 @@ def main():
 
     probe = LLMClient(model=args.model)
     model_id, provider = probe.model, probe.provider
-    base = os.path.join(PROJECT_ROOT, "runs", f"{args.date}_{args.timeframe}m_{model_id}")
+    suffix = "_agent" if args.agent else ""
+    base = os.path.join(PROJECT_ROOT, "runs", f"{args.date}_{args.timeframe}m_{model_id}{suffix}")
     loop_dir = base + "_loop"
     os.makedirs(loop_dir, exist_ok=True)
     exp_path = os.path.join(loop_dir, "experience.md")
@@ -103,6 +105,7 @@ def main():
     progress = _load_json(prog_path, {"attempts": []})
 
     print(f"=== 循环复盘 {args.date} | {args.timeframe}m | {provider}/{model_id} | "
+          f"runner={'run_agent(tool-call)' if args.agent else 'run_sim(json)'} | "
           f"最多 {args.max_attempts} 次 | 目标: 交易≥{args.min_trades}, 胜率≥{args.min_win_rate}%, 盈亏比>{args.min_payoff} ===", flush=True)
 
     if progress["attempts"] and progress["attempts"][-1].get("passed"):
@@ -125,8 +128,9 @@ def main():
             print(f"\n[attempt {k:02d}] 复用已有结果: {os.path.basename(attempt_dir)}", flush=True)
         else:
             os.makedirs(attempt_dir, exist_ok=True)
+            script = "run_agent.py" if args.agent else "run_sim.py"
             cmd = [
-                sys.executable, os.path.join(PROJECT_ROOT, "scripts", "run_sim.py"),
+                sys.executable, os.path.join(PROJECT_ROOT, "scripts", script),
                 "--date", args.date, "--timeframe", str(args.timeframe), "--model", model_arg,
                 "--capital", str(args.capital), "--out", attempt_dir,
             ]
