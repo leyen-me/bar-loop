@@ -381,10 +381,16 @@ async function selectRun(name){
 /* ---------------- render ---------------- */
 function capital(){ return (state && state.meta && state.meta.params && state.meta.params.capital) || 10000; }
 function lastClose(){ return state && state.bars.length ? state.bars[state.bars.length-1].close : null; }
-/* 图表用本地行情 CSV 的当日完整 K 线（day_bars），没有时退回已决策 K 线 */
-function chartBars(){ return (state && state.day_bars && state.day_bars.length) ? state.day_bars : ((state && state.bars) || []); }
-/* 当前回放位置：已决策的最后一根；尚未决策时指向第一根 */
-function currentBarIndex(){ const cb = chartBars(), n = (state && state.bars ? state.bars.length : 0); return Math.max(0, Math.min(cb.length - 1, n - 1)); }
+/* 图表逐根揭示：数据来自本地行情 CSV（day_bars），但只显示到“已决策根数 + 1”根（正在决策的那一根），
+   运行一开始就有第一根 K 线，之后随 agent 每完成一根决策再露出下一根，不会把全天提前画出来 */
+function chartBars(){
+  const cb = (state && state.day_bars) || [];
+  if (!cb.length) return (state && state.bars) || [];
+  const decided = (state && state.bars ? state.bars.length : 0);
+  return cb.slice(0, Math.min(cb.length, decided + 1));
+}
+/* 当前回放位置：已揭示的最后一根 */
+function currentBarIndex(){ const cb = chartBars(); return Math.max(0, cb.length - 1); }
 
 function render(){
   if (!state) return;
@@ -403,7 +409,7 @@ function render(){
   const pos = state.position;
   $("metaLine").textContent = `运行：${state.name} · 周期 ${tf}m · 已决策 ${bars.length}${total?" / "+total:""} 根 K 线`
     + (state.meta ? ` · 模型 ${state.meta.provider}/${state.meta.model} · 耗时 ${state.meta.elapsed_s}s` : " · 模型推理中");
-  const latest = bars[bars.length - 1] || dayBars[0];
+  const latest = chartBars().at(-1) || dayBars[0];
   $("lastPrice").textContent = latest ? "$" + fmt(latest.close) : "—";
   $("barQuote").textContent = latest ? `${latest.time} ET　开 ${fmt(latest.open)}　高 ${fmt(latest.high)}　低 ${fmt(latest.low)}` : "等待第一根 K 线";
   $("feedHint").textContent = `${state.actions.length} 条`;
@@ -728,10 +734,7 @@ function drawPrice(){
     m.orders.push(m.candles.createPriceLine({price:+o.price,color:"#e3b776",lineWidth:1,lineStyle:LightweightCharts.LineStyle.Dashed,
       title:`#${o.id} ${o.side>0?"买":"卖"}${o.reduce_only?"减仓":""}${o.type==="limit"?"限价":"触发"} ×${o.qty}`,axisLabelVisible:true}));
   }
-  if (!oldCount){
-    if (state.day_bars && state.day_bars.length) scale.fitContent();
-    else latestBars();
-  }
+  if (!oldCount) latestBars();
   else if (prior){
     const shift = prior.to >= oldCount-1 ? bars.length-oldCount : 0;
     scale.setVisibleLogicalRange({from:prior.from+shift,to:prior.to+shift});
