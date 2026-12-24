@@ -68,7 +68,7 @@ def resolve_context_limit(provider=None, model=None):
 
 class LLMClient:
     def __init__(self, model=None, base_url=None, api_key=None, temperature=0.0,
-                 max_tokens=4096, timeout=300, max_retries=4):
+                 max_tokens=4096, timeout=300, max_retries=8):
         r_url, r_key, self.provider, self.model = resolve_endpoint(model)
         self.base_url = (base_url or r_url).rstrip("/")
         self.api_key = api_key or r_key
@@ -133,5 +133,5 @@ class LLMClient:
                     break  # 请求本身有问题，重试无意义
             except Exception as ex:  # 超时 / 断连 / 解析错误
                 last_err = f"{type(ex).__name__}: {ex}"
-            time.sleep(min(2 ** attempt, 15))
+            time.sleep(min(2 ** attempt, 30))  # 1+2+4+8+16+30+30 ≈ 91s，扛住临时断连/限流
         raise RuntimeError(f"LLM 调用失败（{self.model}）：{last_err}")

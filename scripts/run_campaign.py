@@ -170,8 +170,14 @@ def main():
                 log_path = os.path.join(attempt_dir, "run.log")
                 print(f"\n[{date} a{k:02d}] 开始（注入经验: {'是' if exp else '否'}）... 日志: {os.path.relpath(log_path, PROJECT_ROOT)}", flush=True)
                 t_run = time.time()
-                with open(log_path, "w", encoding="utf-8") as lf:
-                    proc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, env=sub_env)
+                for try_no in range(1, 4):  # 子进程异常退出（多为网络/API 临时故障）时整轮重试最多 3 次
+                    with open(log_path, "w", encoding="utf-8") as lf:
+                        proc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, env=sub_env)
+                    if proc.returncode == 0:
+                        break
+                    print(f"[{date} a{k:02d}] run_agent 异常退出（exit {proc.returncode}，第 {try_no}/3 次），查看 {log_path}", flush=True)
+                    if try_no < 3:
+                        time.sleep(5)
                 if proc.returncode != 0:
                     raise RuntimeError(f"run_agent 失败（exit {proc.returncode}），查看 {log_path}")
                 print(f"[{date} a{k:02d}] 模拟盘完成，用时 {time.time() - t_run:.0f}s", flush=True)
