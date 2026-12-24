@@ -334,11 +334,13 @@ function extraStats(m, trades, eq, status, tf, cap){
 
 /* ---------------- price chart ---------------- */
 function tradeMarkers(bars){
-  // 已完成：用 trades.csv 精确标记；运行中：用已接受的市价/平仓决策近似（下一根开盘价）
+  // 1) trades.csv 已有记录（收盘后或运行中实时写入）：按成交时间精确标记开/平仓
+  // 2) 运行中尚无 trades.csv：用每根 bar 的被动成交 notices（市价/限价/stop 挂单成交、止损、止盈、手动平仓）实时标记
+  // 3) 更旧的记录（v1 / 无 notices）：退回按市价/平仓决策近似
   const mk = [];
+  const idxByTime = {};
+  bars.forEach((b,i)=>{ if(!(b.time in idxByTime)) idxByTime[b.time] = i; });
   if (state.trades && state.trades.length){
-    const idxByTime = {};
-    bars.forEach((b,i)=>{ if(!(b.time in idxByTime)) idxByTime[b.time] = i; });
     for (const t of state.trades){
       const side = t.side === "long" ? 1 : -1;
       const iE = idxByTime[t.entry_time], iX = idxByTime[t.exit_time];
@@ -346,16 +348,31 @@ function tradeMarkers(bars){
       if (iX!==undefined) mk.push({i:iX, price:Number(t.exit_price), kind:"exit", side, text:"平", no:t.no,
         win: Number(t.net_pnl) >= 0, reason: t.exit_reason});
     }
-  } else {
-    for (const a of state.actions){
-      if (!a.accepted) continue;
-      const j = a.idx + 1;
-      if (j >= bars.length) continue;
-      const b = bars[j];
-      if (a.action === "buy") mk.push({i:j, price:b.open, kind:"entry", side:1, text:"多"});
-      else if (a.action === "sell") mk.push({i:j, price:b.open, kind:"entry", side:-1, text:"空"});
-      else if (a.action === "close") mk.push({i:j, price:b.open, kind:"exit", side:0, text:"平"});
+    return mk;
+  }
+  let hasNotice = false;
+  for (const a of state.actions){
+    for (const n of (a.notices || [])){
+      if (n.kind !== "fill" || n.price == null || !n.side) continue;
+      hasNotice = true;
+      const side = n.side > 0 ? 1 : -1;
+      if (n.reduce_only){
+        mk.push({i:a.idx, price:Number(n.price), kind:"exit", side:0, text:"平",
+          win: n.net_pnl != null ? Number(n.net_pnl) >= 0 : undefined, reason:n.exit_reason});
+      } else {
+        mk.push({i:a.idx, price:Number(n.price), kind:"entry", side, text: side>0?"多":"空"});
+      }
     }
+  }
+  if (hasNotice) return mk;
+  for (const a of state.actions){
+    if (!a.accepted) continue;
+    const j = a.idx + 1;
+    if (j >= bars.length) continue;
+    const b = bars[j];
+    if (a.action === "buy") mk.push({i:j, price:b.open, kind:"entry", side:1, text:"多"});
+    else if (a.action === "sell") mk.push({i:j, price:b.open, kind:"entry", side:-1, text:"空"});
+    else if (a.action === "close") mk.push({i:j, price:b.open, kind:"exit", side:0, text:"平"});
   }
   return mk;
 }
@@ -657,7 +674,7 @@ $("feed").addEventListener("toggle", ev => {
 function renderTrades(){
   const el = $("trades");
   const t = state.trades || [];
-  if (!t.length){ el.innerHTML = `<div class="empty">${state.status==="running" ? "运行中，收盘后生成 trades.csv" : "当天没有成交"}</div>`; return; }
+  if (!t.length){ el.innerHTML = `<div class="empty">${state.status==="running" ? "运行中，暂无成交（有新成交会实时显示）" : "当天没有成交"}</div>`; return; }
   const rows = t.map(x => {
     const pnl = Number(x.net_pnl);
     return `<tr><td>#${esc(x.no)}</td><td>${x.side==="long"?'<span class="pos">多</span>':'<span class="neg">空</span>'}</td>

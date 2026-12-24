@@ -136,7 +136,8 @@ def _short_action(d):
         ],
         "notices": [
             {"kind": n.get("kind"), "text": str(n.get("text") or "").strip()[:300], "net_pnl": n.get("net_pnl"),
-             "exit_reason": n.get("exit_reason"), "reduce_only": n.get("reduce_only")}
+             "exit_reason": n.get("exit_reason"), "reduce_only": n.get("reduce_only"),
+             "side": n.get("side"), "price": n.get("price"), "qty": n.get("qty"), "role": n.get("role")}
             for n in (d.get("notices") or [])
         ],
         "context_tokens": d.get("context_tokens") if d.get("context_tokens") is not None else ((d.get("usage") or {}).get("prompt_tokens") or 0),

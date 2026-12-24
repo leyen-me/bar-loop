@@ -133,6 +133,19 @@ def main():
           f"{provider}/{model_id} | 经验注入: {'是' if experience else '否'} ===", flush=True)
     print(f"输出目录: {out_dir}", flush=True)
 
+    trades_path = os.path.join(out_dir, "trades.csv")
+
+    def write_trades():
+        """实时写 trades.csv（先写 .tmp 再原子替换），看板据此在运行中就能画出准确的开/平仓标记。"""
+        tmp = trades_path + ".tmp"
+        with open(tmp, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=TRADE_COLS)
+            w.writeheader()
+            for t in ex.trades:
+                w.writerow({k: ("" if t.get(k) is None else t.get(k)) for k in TRADE_COLS})
+        os.replace(tmp, trades_path)
+
+    n_trades_written = 0
     f_dec = open(os.path.join(out_dir, "decisions.jsonl"), "w", encoding="utf-8")
     equity_rows, actions, notes = [], [], []
     total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
@@ -168,6 +181,9 @@ def main():
             equity_rows.append({"datetime_et": bar["et"], "time": bar["time"], "close": bar["close"],
                                 "cash": round(ex.cash, 2), "position_qty": ex.signed_qty(),
                                 "equity": round(eq, 2), "realized_pnl": round(ex.realized, 2)})
+            if len(ex.trades) != n_trades_written:
+                n_trades_written = len(ex.trades)
+                write_trades()
 
             if i == n - 1:
                 for e in events:
@@ -261,12 +277,7 @@ def main():
         w = csv.DictWriter(f, fieldnames=["datetime_et", "time", "close", "cash", "position_qty", "equity", "realized_pnl"])
         w.writeheader()
         w.writerows(equity_rows)
-    with open(os.path.join(out_dir, "trades.csv"), "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=TRADE_COLS)
-        w.writeheader()
-        for t in ex.trades:
-            row = {k: ("" if t.get(k) is None else t.get(k)) for k in TRADE_COLS}
-            w.writerow(row)
+    write_trades()
 
     metrics = compute_metrics(ex, equity_rows, bars)
     print("\n=== 收盘 ===", flush=True)
