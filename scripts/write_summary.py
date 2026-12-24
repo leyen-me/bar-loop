@@ -15,12 +15,14 @@ from types import SimpleNamespace
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
+from sim.config import setup_utf8_stdio  # noqa: E402
 from sim.env import Dataset  # noqa: E402
 from sim.llm import LLMClient  # noqa: E402
 from sim.prompt import build_summary_messages  # noqa: E402
 
 
 def main():
+    setup_utf8_stdio()
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", required=True, help="运行目录，如 runs/2023-12-01_3m_...")
     ap.add_argument("--model", default=None)

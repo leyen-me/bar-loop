@@ -29,6 +29,7 @@ from pathlib import Path
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
+from sim.config import setup_utf8_stdio  # noqa: E402
 from sim.llm import LLMClient  # noqa: E402
 from sim.strategy import build_revision_messages, write_strategy  # noqa: E402
 from sim.prompt import build_lessons_messages  # noqa: E402
@@ -88,6 +89,7 @@ def _write_summary_md(loop_dir, progress, args):
 
 
 def main():
+    setup_utf8_stdio()
     ap = argparse.ArgumentParser(description="经验回灌循环，直到胜率/盈亏比达标")
     ap.add_argument("--date", required=True)
     ap.add_argument("--agent", action="store_true", help="使用 v2 tool-call agent（run_agent.py）；默认 v1 run_sim.py")

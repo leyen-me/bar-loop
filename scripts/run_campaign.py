@@ -29,6 +29,7 @@ from pathlib import Path
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
+from sim.config import setup_utf8_stdio  # noqa: E402
 from sim.env import Dataset  # noqa: E402
 from sim.llm import LLMClient  # noqa: E402
 from sim.strategy import build_revision_messages, write_strategy  # noqa: E402
@@ -95,6 +96,7 @@ def write_campaign_summary(camp_dir, progress, min_wr, min_payoff):
 
 
 def main():
+    setup_utf8_stdio()
     ap = argparse.ArgumentParser(description="多日经验回灌战役")
     ap.add_argument("--start", default="2023-12-02", help="首个交易日不早于该日期（周末/休市自动跳过）")
     ap.add_argument("--days", type=int, default=5, help="本次覆盖的交易日数量")

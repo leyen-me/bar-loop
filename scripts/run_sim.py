@@ -22,6 +22,7 @@ import time
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
+from sim.config import setup_utf8_stdio  # noqa: E402
 from sim.env import Dataset, PaperEnv, DATA_DIR  # noqa: E402
 from sim.llm import DEFAULT_MODEL, LLMClient, resolve_endpoint  # noqa: E402
 from sim.prompt import (  # noqa: E402
@@ -41,6 +42,7 @@ from sim.metrics import compute_metrics  # noqa: E402
 
 
 def main():
+    setup_utf8_stdio()
     ap = argparse.ArgumentParser(description="单日 LLM 模拟盘")
     ap.add_argument("--date", required=True, help="交易日 YYYY-MM-DD")
     ap.add_argument("--timeframe", type=int, default=3, help="K 线周期（分钟），默认 3")

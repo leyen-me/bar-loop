@@ -14,11 +14,16 @@ import argparse
 import csv
 import json
 import os
+import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, PROJECT_ROOT)
+
+from sim.config import setup_utf8_stdio  # noqa: E402
+
 INDEX_HTML = os.path.join(PROJECT_ROOT, "dashboard", "index.html")
 WATCH_FILES = ("chat.jsonl", "decisions.jsonl", "trades.csv", "equity.csv", "summary.md", "meta.json")
 
@@ -329,6 +334,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    setup_utf8_stdio()
     ap = argparse.ArgumentParser(description="模拟盘实时看板")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8787)
