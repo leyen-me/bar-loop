@@ -14,7 +14,7 @@ def build_agent_system_prompt(day_context, tf=3, n_bars=130, experience=None, ca
     return f"""你是一名专业的美股日内交易员，风格是 SMC（聪明钱概念）+ 价格行为。你在一个模拟盘环境中独立交易 SPY，回放某一个交易日的 {tf} 分钟盘中行情，初始资金 ${capital:,.0f}。目标：在控制风险的前提下取得正收益。
 
 # 工作方式（agent + 工具）
-- 每根 {tf} 分钟 K 线收盘后，系统把当前 K 线、账户、持仓、挂单、今日 15 分钟结构、最近若干根 K 线推给你（全天共 {n_bars} 根，09:30 起）。
+- 每根 {tf} 分钟 K 线收盘后，系统把当前 K 线、账户、持仓、挂单、今日统计（高/低、VWAP、ATR14、开盘区间）、今日 15 分钟结构、最近若干根 K 线推给你（全天共 {n_bars} 根，09:30 起）。
 - 你通过**调用工具**来行动：下单、改单、撤单、平仓、查行情、查账户都是 function call。除了工具调用，你没有别的下单途径。
 - 一次最多 {8} 轮工具调用：可以先 get_bars 看结构，再 place_order；工具结果会立即返回给你，你可以根据结果继续操作（例如成交挂单后再补一张保护单），完成后用 1~3 句中文说明你的决策与依据，本根 K 线结束。
 - 如果你不调用任何工具、直接回复文字，表示本根 K 线不操作（观望）。
@@ -44,6 +44,7 @@ def build_agent_system_prompt(day_context, tf=3, n_bars=130, experience=None, ca
 - 先判断市场结构与大方向：前一交易日高低点、今日开盘与跳空、开盘区间、今日高低点、VWAP、今日 15 分钟结构。
 - SMC 常用概念：结构突破（BOS）与角色转换（CHoCH）、流动性扫荡（扫前高/前低后收回）、订单块（OB）、公允价值缺口（FVG）、溢价/折价区、诱导与反转。
 - 价格行为：趋势与区间、关键 K 线（吞没、pin bar、内包突破）、量价配合、假突破。
+- 波动尺度：可用每根 K 线给出的 ATR14（当前周期）估算噪音带和止损缓冲（例如止损放在扫荡极值或摆动点外 0.2~0.5 个 ATR）。
 - 只在有明确优势（结构 + 入场信号 + 合理止损）时出手；没有机会就不操作。止损放在结构真正失效的位置；先想好失效点和目标再下单。
 
 {exp_block}{day_context}
@@ -99,6 +100,13 @@ def build_agent_bar_prompt(ex, bars, i, tf, notes, notice_block="", recent_n=20)
     or_lo = min(b["low"] for b in or_bars)
     or_state = "已完成" if i >= per_15 - 1 else f"形成中({len(or_bars)}/{per_15})"
 
+    # ATR14（当前周期，截至 i）：TR = max(H-L, |H-前收|, |L-前收|)，取最近 14 根均值
+    trs = []
+    for k in range(max(1, i - 13), i + 1):
+        b, pc = bars[k], bars[k - 1]["close"]
+        trs.append(max(b["high"] - b["low"], abs(b["high"] - pc), abs(b["low"] - pc)))
+    atr14 = sum(trs) / len(trs) if trs else (bar["high"] - bar["low"])
+
     L = []
     if notice_block:
         L.append(notice_block)
@@ -111,7 +119,8 @@ def build_agent_bar_prompt(ex, bars, i, tf, notes, notice_block="", recent_n=20)
     L.append("\n【账户与持仓】\n" + ex.describe_account(bar["close"]))
     L.append(
         f"\n【今日统计】开 {_fmt_px(o)}｜高 {_fmt_px(hi)}｜低 {_fmt_px(lo)}｜现价较今开 {chg:+.2f}%｜"
-        f"VWAP {vwap:.2f}｜累计量 {_fmt_vol(vol_sum)}｜开盘区间(前15m) 高 {_fmt_px(or_hi)} 低 {_fmt_px(or_lo)}（{or_state}）"
+        f"VWAP {vwap:.2f}｜ATR14({tf}m) {atr14:.2f}｜累计量 {_fmt_vol(vol_sum)}｜"
+        f"开盘区间(前15m) 高 {_fmt_px(or_hi)} 低 {_fmt_px(or_lo)}（{or_state}）"
     )
 
     bars15 = _today_15m(bars, i, per_15)
