@@ -2,6 +2,9 @@
 data/*.csv
 data/*.tmp
 
+# 模拟盘运行产物
+runs/
+
 # Python
 __pycache__/
 *.py[cod]

@@ -11,10 +11,20 @@ trading/
 │   ├── SPY_2m_intraday.csv
 │   ├── SPY_3m_intraday.csv
 │   ├── SPY_5m_intraday.csv
-│   └── SPY_15m_intraday.csv
-├── scripts/                       # 数据下载 / 合成脚本
+│   ├── SPY_15m_intraday.csv
+│   └── SPY_daily.csv
+├── sim/                           # LLM 模拟盘
+│   ├── env.py                     #   逐 bar 撮合环境 + 数据加载
+│   ├── llm.py                     #   OpenAI 兼容客户端（标准库）
+│   └── prompt.py                  #   提示词构造 / 决策解析 / 复盘提示词
+├── scripts/                       # 数据下载 / 合成 / 模拟盘入口
 │   ├── download_spy_1m.py
-│   └── resample_spy.py
+│   ├── download_spy_daily.py
+│   ├── resample_spy.py
+│   └── run_sim.py
+├── tests/
+│   └── test_env.py                # 撮合规则单元测试
+├── runs/                          # 模拟盘运行产物（已 gitignore）
 ├── requirements.txt
 ├── .gitignore
 └── README.md
@@ -66,3 +76,43 @@ python scripts/resample_spy.py --timeframes 2 5 15      # 只合成部分周期
 - 缺失的分钟不补（个别交易日缺 15:30），所在时间桶用其余分钟正常合成。
 
 > 更新 1 分钟数据后，重新运行 `python scripts/resample_spy.py` 即可刷新全部周期。
+
+### `scripts/download_spy_daily.py`
+
+下载 SPY 日线（2020 年至今）到 `data/SPY_daily.csv`，作为模拟盘“前 5 个交易日”的背景数据。运行一次即可。
+
+```powershell
+python scripts/download_spy_daily.py
+```
+
+## LLM 模拟盘
+
+`scripts/run_sim.py` 把单个交易日的 K 线**逐根**推给 LLM agent（默认 3 分钟周期），agent 在 SMC + 价格行为框架下自主决策（方向、手数、止损止盈、市价/限价），收盘后由同一模型写复盘，然后进程退出。
+
+```powershell
+python scripts/run_sim.py --date 2023-12-01                 # 默认 3 分钟、$10,000、qwen4-35b-a3b
+python scripts/run_sim.py --date 2023-12-01 --timeframe 5   # 换周期（数据需已合成）
+python -m unittest discover -s tests                        # 撮合规则单测
+```
+
+模型接入：不依赖任何 agent 框架，用标准库直接调用 OpenAI 兼容接口 `/chat/completions`；地址/key 读取 `~/.config/opencode/opencode.json` 里的 `llama` provider，可用 `SIM_LLM_BASE_URL` / `SIM_LLM_API_KEY` / `SIM_LLM_MODEL` 覆盖。每步都是无状态的单轮调用（系统提示 + 当日静态信息作为固定前缀），agent 不能读文件、不能访问未来数据。
+
+### 模拟撮合规则（`sim/env.py`）
+
+- 第 t 根收盘后 agent 决策，**第 t+1 根生效**；同一时间只有一个持仓、一个挂单，不能加仓/反手。
+- **市价单** `buy` / `sell`：下一根开盘成交，买 +0.01 / 卖 -0.01 滑点。
+- **限价单** `buy_limit` / `sell_limit`：当日有效；买单 `low <= limit` 成交于 `min(limit, open)`，卖单 `high >= limit` 成交于 `max(limit, open)`；未成交收盘自动撤销。
+- **止损/止盈** `stop_loss` / `take_profit`：随开仓附带（OCO），从开仓的**下一根**起生效；止损按不利滑点成交，止盈按限价成交；同一根内都触发时**止损优先**。
+- `close` 下一根开盘平仓；`modify` 改保护单；`cancel` 撤限价单；`hold` 观望。非法指令会被拒绝并在下一根把原因反馈给 agent。
+- 手续费：每次成交 `max($1, $0.005/股)`；购买力：开仓名义金额 ≤ 2 × 当前权益。
+- 收盘（15:59）未平持仓按收盘价 ± 滑点强平，不隔夜。
+
+### 产物（`runs/<date>_<tf>m_<model>/`）
+
+| 文件 | 内容 |
+|---|---|
+| `decisions.jsonl` | 每根 K 线：行情、账户、提示词、原始回复、推理、决策、环境反馈、耗时与 token |
+| `trades.csv` | 成交明细（方向、数量、进出场时间/价格、平仓原因、净盈亏） |
+| `equity.csv` | 逐根 K 线权益曲线 |
+| `summary.md` | 收盘后 agent 自写的复盘 |
+| `meta.json` | 参数、指标、token 用量、耗时 |
