@@ -35,6 +35,9 @@ def build_revision_messages(attempt_dir, summary, metrics, style="strategy"):
         system += "用简明浅近的文言表达，条件与动作须清楚。"
     elif style == "wudao":
         system += "用现代汉语第一人称表达。"
+    else:
+        system += ("用简洁的现代汉语分条书写执行规则，可用编号或短标题；不要使用文言文或第一人称心得体。"
+                   "旧策略若是文言文或心得体，先改写为现代汉语规则，再据此修订。")
     evidence = {"指标": metrics, "成交": trades, "订单回执": events}
     return [{"role": "system", "content": system},
             {"role": "user", "content": f"【本轮执行的策略】\n{previous}\n\n【执行记录】\n"
