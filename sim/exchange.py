@@ -525,4 +525,10 @@ class Exchange:
             f"购买力：上限 ${limit:,.2f}（{self.max_leverage:g}×权益）｜已占用 ${used_pos + used_pending:,.2f}"
             f"（净头寸 ${used_pos:,.2f} + 在途挂单 ${used_pending:,.2f}）｜剩余 ${avail:,.2f}（按现价约可新开 {int(avail // price) if price else 0} 股）"
         )
+        if price:
+            lines.append(
+                f"仓位三档（占购买力上限，按现价）：30%≈{int(0.30 * limit // price)} 股｜"
+                f"50%≈{int(0.50 * limit // price)} 股｜100%≈{int(limit // price)} 股；"
+                f"按剩余购买力最多可新开 {int(avail // price)} 股（100% 档可用满剩余额度）"
+            )
         return "\n".join(lines)
