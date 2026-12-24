@@ -25,7 +25,7 @@ from sim.exchange import Exchange  # noqa: E402
 from sim.llm import DEFAULT_MODEL, LLMClient  # noqa: E402
 from sim.metrics import compute_metrics  # noqa: E402
 from sim.prompt import build_day_context, build_summary_messages  # noqa: E402
-from sim.prompt_agent import build_agent_bar_prompt, build_agent_system_prompt  # noqa: E402
+from sim.prompt_agent import build_agent_bar_prompt, build_agent_system_prompt, format_notice_block  # noqa: E402
 from sim.tools import TOOL_SCHEMAS, BarProvider, ToolBox  # noqa: E402
 
 TRADE_COLS = ["no", "side", "qty", "entry_time", "entry_price", "exit_time", "exit_price",
@@ -178,7 +178,9 @@ def main():
                                         "equity": round(ex.cash, 2), "realized_pnl": round(ex.realized, 2)})
                 break
 
-            user_prompt = build_agent_bar_prompt(ex, bars, i, tf, notes, events, recent_n=args.recent)
+            notices = list(ex.notices)  # 被动成交/挂单触发等结构化事件（在 agent 操作之前发生）
+            notice_block = format_notice_block(notices)
+            user_prompt = build_agent_bar_prompt(ex, bars, i, tf, notes, notice_block=notice_block, recent_n=args.recent)
             messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}]
             tool_log, reasoning_parts, final_text = [], [], ""
             bar_lat = 0.0
@@ -227,7 +229,7 @@ def main():
                 "bar": {"open": bar["open"], "high": bar["high"], "low": bar["low"], "close": bar["close"], "volume": bar["volume"]},
                 "state": state, "decision": dec, "accepted": ok, "env_msg": msg,
                 "reasoning": "\n---\n".join(reasoning_parts), "raw_content": final_text,
-                "tools": tool_log, "tool_steps": steps_used,
+                "notices": notices, "events": list(events), "tool_steps": steps_used, "tools": tool_log,
                 "usage": bar_usage, "latency_s": round(bar_lat, 2), "prompt_user": user_prompt,
             }
             f_dec.write(json.dumps(rec, ensure_ascii=False) + "\n")

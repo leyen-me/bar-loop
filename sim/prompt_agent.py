@@ -18,6 +18,7 @@ def build_agent_system_prompt(day_context, tf=3, n_bars=130, experience=None, ca
 - 你通过**调用工具**来行动：下单、改单、撤单、平仓、查行情、查账户都是 function call。除了工具调用，你没有别的下单途径。
 - 一次最多 {8} 轮工具调用：可以先 get_bars 看结构，再 place_order；工具结果会立即返回给你，你可以根据结果继续操作（例如成交挂单后再补一张保护单），完成后用 1~3 句中文说明你的决策与依据，本根 K 线结束。
 - 如果你不调用任何工具、直接回复文字，表示本根 K 线不操作（观望）。
+- 被动成交提醒：你的挂单、止损、止盈如果被行情触发，会在下一根 K 线的提示词最顶部以 **⚠️【被动成交通知】** 出现（含成交价、数量、本笔盈亏、OCO 联动撤销等）。看到它时持仓/挂单已经变化，请按最新状态重新评估，不要沿用旧状态（例如旧止损/止盈已不存在、仓位可能已变成空仓）。
 - 同一个 bar 内可以调用多个工具（例如同时挂止损和止盈、分批建仓、撤旧单挂新单）。工具返回“被拒绝/失败/错误”时会说明原因，你可以修正后重试。
 - 你不输出 JSON，不允许输出交易指令文本代替工具调用。
 
@@ -49,8 +50,37 @@ def build_agent_system_prompt(day_context, tf=3, n_bars=130, experience=None, ca
 """
 
 
-def build_agent_bar_prompt(ex, bars, i, tf, notes, events, recent_n=20):
-    """第 i 根 K 线收盘后推给 agent 的上下文。"""
+def format_notice_block(notices):
+    """把本根 K 线被动发生的事件（挂单/止损/止盈触发、OCO 联动等）格式化成置顶通知。"""
+    if not notices:
+        return ""
+    lines = ["⚠️【被动成交通知】本根 K 线开盘后，你之前挂出的订单被行情触发/成交（这些变化不需要你操作就已发生）。"
+             "请先确认下面的持仓与挂单变化，再决定下一步（继续持有 / 重新入场 / 调整保护单 / 观望）："]
+    for n in notices:
+        k = n.get("kind")
+        t = (n.get("text") or "").strip()
+        if k == "fill":
+            if n.get("reduce_only") and n.get("role") in ("stop_loss", "take_profit"):
+                pnl = n.get("net_pnl")
+                tag = "止损" if n.get("role") == "stop_loss" else "止盈"
+                lines.append(f"- 【{tag}触发】{t}" + (f"；本笔净盈亏 ${pnl:+.2f}" if pnl is not None else ""))
+            elif n.get("reduce_only"):
+                lines.append(f"- 【减仓单成交】{t}")
+            else:
+                lines.append(f"- 【入场挂单成交】{t}")
+        elif k == "close":
+            lines.append("  " + t)
+        elif k == "oco_cancel":
+            lines.append("  " + t)
+        elif k == "attached":
+            lines.append("  " + t)
+        elif k == "cancelled":
+            lines.append("  " + t)
+    return "\n".join(lines)
+
+
+def build_agent_bar_prompt(ex, bars, i, tf, notes, notice_block="", recent_n=20):
+    """第 i 根 K 线收盘后推给 agent 的上下文。notice_block 为置顶的被动成交通知。"""
     bar = bars[i]
     up = bars[: i + 1]
     total = len(bars)
@@ -70,6 +100,9 @@ def build_agent_bar_prompt(ex, bars, i, tf, notes, events, recent_n=20):
     or_state = "已完成" if i >= per_15 - 1 else f"形成中({len(or_bars)}/{per_15})"
 
     L = []
+    if notice_block:
+        L.append(notice_block)
+        L.append("")
     L.append(
         f"【当前 K 线】{bar['time']} ET  开 {_fmt_px(bar['open'])}  高 {_fmt_px(bar['high'])}  "
         f"低 {_fmt_px(bar['low'])}  收 {_fmt_px(bar['close'])}  量 {_fmt_vol(bar['volume'])}  "
@@ -100,9 +133,6 @@ def build_agent_bar_prompt(ex, bars, i, tf, notes, events, recent_n=20):
             L.append(n)
     else:
         L.append("（暂无）")
-
-    if events:
-        L.append("\n【本根 K 线发生的事件】\n" + "\n".join(events))
 
     L.append(f"\n【下一步】现在是 {bar['time']} 收盘。需要操作就调用工具（可多次），完成后用 1~3 句说明；不操作直接回复“观望：理由”。")
     return "\n".join(L)

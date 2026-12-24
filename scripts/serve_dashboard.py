@@ -134,6 +134,11 @@ def _short_action(d):
             {"name": t.get("name"), "arguments": str(t.get("arguments") or "")[:400], "result": str(t.get("result") or "")[:400]}
             for t in (d.get("tools") or [])
         ],
+        "notices": [
+            {"kind": n.get("kind"), "text": str(n.get("text") or "").strip()[:300], "net_pnl": n.get("net_pnl"),
+             "exit_reason": n.get("exit_reason"), "reduce_only": n.get("reduce_only")}
+            for n in (d.get("notices") or [])
+        ],
     }
     return action
 

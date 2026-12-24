@@ -36,7 +36,8 @@ class Exchange:
         self.trades = []     # 每笔平仓（减仓）记录
         self.realized = 0.0
         self.total_fees = 0.0
-        self.events = []
+        self.events = []    # 当前 bar 的事件文本（给日志/展示）
+        self.notices = []   # 当前 bar 的结构化事件（给 agent 的“被动成交通知”）
 
     # ------------------------------------------------------------------ 账户
     def signed_qty(self):
@@ -103,12 +104,19 @@ class Exchange:
 
     def _fill_order(self, order, price, bar, i):
         side, qty = order["side"], order["qty"]
-        ev = []
+        ev, notes = [], []
+
+        def add(msg, kind, **kw):
+            ev.append(msg)
+            notes.append({"kind": kind, "text": msg, **kw})
+
         if order["reduce_only"]:
             if self.pos is None or self.pos["side"] == side:
                 order["status"] = "cancelled"
                 order["cancel_reason"] = "reduce_only 订单无仓位可减"
-                return [f"订单#{order['id']} 撤销（reduce_only 无仓位可减）"]
+                add(f"订单#{order['id']} 撤销（reduce_only 无仓位可减）", "cancelled", order_id=order["id"])
+                self.notices += notes
+                return ev
             if self.pos["qty"] < qty:
                 qty = self.pos["qty"]
         fee = self._fee(qty)
@@ -119,7 +127,9 @@ class Exchange:
         self.total_fees += fee
         order.update({"status": "filled", "filled_price": price, "filled_time": bar["time"],
                       "filled_idx": i, "filled_qty": qty, "fee": fee})
-        ev.append(f"✅ 订单#{order['id']} 成交：{self._ord_label(order)} → {qty} 股 @ {price:.3f}，手续费 ${fee:.2f}")
+        add(f"✅ 订单#{order['id']} 成交：{self._ord_label(order)} → {qty} 股 @ {price:.3f}，手续费 ${fee:.2f}",
+            "fill", order_id=order["id"], order_type=order["type"], side=side, qty=qty, price=price,
+            reduce_only=order["reduce_only"], role=order["role"], exit_reason=None, net_pnl=None)
 
         dq = side * qty
         if self.pos is None:
@@ -160,8 +170,18 @@ class Exchange:
                     "exit_reason": self._exit_reason(order), "stop_loss": sl, "take_profit": tp,
                     "gross_pnl": round(gross, 2), "fees": round(fees, 2), "net_pnl": round(net, 2),
                 })
-                ev.append(f"   平仓明细：{'多' if old_side > 0 else '空'} {closing} 股，"
-                          f"开仓价 {old_avg:.3f} → {price:.3f}，本笔净盈亏 ${net:+.2f}（{REASON_LABELS[self._exit_reason(order)]}）")
+                add(f"   平仓明细：{'多' if old_side > 0 else '空'} {closing} 股，"
+                    f"开仓价 {old_avg:.3f} → {price:.3f}，本笔净盈亏 ${net:+.2f}（{REASON_LABELS[self._exit_reason(order)]}）",
+                    "close", side=old_side, qty=closing, entry_price=round(old_avg, 3), exit_price=round(price, 3),
+                    exit_reason=self._exit_reason(order), net_pnl=round(net, 2), order_id=order["id"])
+                # 已成交订单的平仓信息挂到同一次成交的 notice 上，方便前端/通知着色
+                for _n in reversed(notes):
+                    if _n["kind"] == "fill":
+                        _n["exit_reason"] = self._exit_reason(order)
+                        _n["net_pnl"] = round(net, 2)
+                        _n["closed_side"] = old_side
+                        _n["closed_qty"] = closing
+                        break
                 remaining_pos = self.pos["qty"] - closing
                 if qty > closing:  # 反手开新仓
                     rem = qty - closing
@@ -177,24 +197,31 @@ class Exchange:
                 if o["id"] != order["id"] and o["oco_group"] == order["oco_group"]:
                     o["status"] = "cancelled"
                     o["cancel_reason"] = "OCO 同组订单已成交"
-                    ev.append(f"   OCO：订单#{o['id']} 自动撤销")
+                    add(f"   OCO：订单#{o['id']} 自动撤销", "oco_cancel", order_id=o["id"])
 
         # 入场单成交后生成保护单（下一根起生效）
         if order["role"] == "entry" and (order["attach_sl"] is not None or order["attach_tp"] is not None):
             gid = order["id"]
+            kids = []
             if order["attach_sl"] is not None:
-                self._new_order(type="stop", side=-side, qty=qty, price=order["attach_sl"], reduce_only=True,
-                                role="stop_loss", oco_group=gid, reason="入场附带止损", created_idx=i,
-                                created_time=bar["time"])
+                c = self._new_order(type="stop", side=-side, qty=qty, price=order["attach_sl"], reduce_only=True,
+                                    role="stop_loss", oco_group=gid, reason="入场附带止损", created_idx=i,
+                                    created_time=bar["time"])
+                kids.append(f"#{c['id']} 止损 {c['price']}")
             if order["attach_tp"] is not None:
-                self._new_order(type="limit", side=-side, qty=qty, price=order["attach_tp"], reduce_only=True,
-                                role="take_profit", oco_group=gid, reason="入场附带止盈", created_idx=i,
-                                created_time=bar["time"])
+                c = self._new_order(type="limit", side=-side, qty=qty, price=order["attach_tp"], reduce_only=True,
+                                    role="take_profit", oco_group=gid, reason="入场附带止盈", created_idx=i,
+                                    created_time=bar["time"])
+                kids.append(f"#{c['id']} 止盈 {c['price']}")
+            if kids:
+                add(f"   已为订单#{order['id']} 生成 OCO 保护单：" + " / ".join(kids), "attached", order_id=order["id"])
+        self.notices += notes
         return ev
 
     # ------------------------------------------------------------------ 逐 bar 撮合
     def process_bar(self, i, bar):
         self.events = []
+        self.notices = []
         o, h, l, c = bar["open"], bar["high"], bar["low"], bar["close"]
         due = [x for x in self.working_orders() if x["created_idx"] < i]
 
@@ -444,10 +471,13 @@ class Exchange:
     # ------------------------------------------------------------------ 收盘
     def settle_at_close(self, i, bar):
         self.events = []
+        self.notices = []
         for o in self.working_orders():
             o["status"] = "cancelled"
             o["cancel_reason"] = "收盘自动撤销"
-            self.events.append(f"收盘撤销挂单#{o['id']}（{self._ord_label(o)}）")
+            msg = f"收盘撤销挂单#{o['id']}（{self._ord_label(o)}）"
+            self.events.append(msg)
+            self.notices.append({"kind": "cancelled", "order_id": o["id"], "text": msg})
         if self.pos is not None:
             px = round(bar["close"] - self.pos["side"] * self.slippage, 3)
             o = self._new_order(type="market", side=-self.pos["side"], qty=self.pos["qty"], reduce_only=True,

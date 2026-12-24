@@ -52,6 +52,8 @@
   .fi.hold .r{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
   .fi.hold details{margin-top:2px}
   .fi.hold .lat{margin-left:auto;color:var(--dim);font-size:11px}
+  .notice{font-size:12px;color:#fcd34d;margin-top:4px;line-height:1.45}
+  .notice.win{color:#86efac} .notice.loss{color:#fca5a5} .notice.dim{color:#94a3b8}
   .fi.buy,.fi.buy_limit{border-left-color:var(--green)} .fi.sell,.fi.sell_limit{border-left-color:var(--red)}
   .fi.close{border-left-color:var(--amber)} .fi.modify{border-left-color:var(--blue)} .fi.cancel{border-left-color:var(--violet)}
   .fi.rejected{border-left-color:var(--red);background:rgba(239,68,68,.07)}
@@ -556,7 +558,7 @@ function renderFeed(){
       html.push(`<div class="fi hold">
         <div class="row"><span class="t">${esc(a.time)}</span><span>观望</span><span class="r" title="${esc(a.reason)}">${esc(a.reason||"—")}</span>
         <span class="lat">${a.latency_s!=null?a.latency_s+"s":""}</span></div>
-        ${reasonHtml(a)}${toolHtml(a)}
+        ${noticeHtml(a)}${reasonHtml(a)}${toolHtml(a)}
       </div>`);
       continue;
     }
@@ -584,6 +586,7 @@ function renderFeed(){
       <div class="fh"><span class="t">${esc(a.time)}</span><span class="tag">${esc(ACTION_LABEL[a.action]||a.action)}</span>
         <span class="qty">${esc(parts.join(" · "))}</span>${rej?'<span class="tag" style="background:rgba(239,68,68,.25);color:#fca5a5">被拒</span>':""}
         <span class="lat">${a.latency_s!=null?a.latency_s+"s":""}</span></div>
+      ${noticeHtml(a)}
       <div class="reason">${esc(a.reason||"")}</div>
       <div class="msg${(rej || /✗|被拒绝|失败|错误/.test(a.env_msg||""))?" rej":""}">${esc(a.env_msg||"")}</div>
       ${toolHtml(a)}${reasonHtml(a)}
@@ -596,6 +599,19 @@ function toolHtml(a){
   const txt = a.tools.map((t,k)=>`[${k+1}] ${t.name}(${t.arguments})\n    → ${t.result}`).join("\n");
   const key = "t" + a.idx;
   return `<details data-k="${key}"${openReasons.has(key)?" open":""}><summary>工具调用 (${a.tools.length})</summary><pre>${esc(txt)}</pre></details>`;
+}
+function noticeHtml(a){
+  const ns = a.notices || [];
+  if (!ns.length) return "";
+  return ns.map(n => {
+    const cls = n.kind === "fill" ? (n.reduce_only ? (Number(n.net_pnl) >= 0 ? " win" : " loss") : "") :
+                (n.kind === "oco_cancel" || n.kind === "cancelled" || n.kind === "attached" ? " dim" : "");
+    const txt = String(n.text || "").replace(/^✅\s*/, "").replace(/^\s+/, "");
+    const tag = (n.kind === "fill" && n.reduce_only && n.exit_reason === "stop_loss") ? "⚡ 止损触发：" :
+                (n.kind === "fill" && n.reduce_only && n.exit_reason === "take_profit") ? "⚡ 止盈触发：" :
+                (n.kind === "fill" ? "⚡ 挂单成交：" : "↳ ");
+    return `<div class="notice${cls}">${tag}${esc(txt)}</div>`;
+  }).join("");
 }
 function reasonHtml(a){
   if (!a.reasoning) return "";
