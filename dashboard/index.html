@@ -572,8 +572,12 @@ function renderFeed(){
       if (a.take_profit!=null) parts.push(`止盈 ${fmt(a.take_profit)}`);
     }
     if (a.action==="modify"){
-      parts.push(`止损 ${a.stop_loss!=null?fmt(a.stop_loss):"取消"} / 止盈 ${a.take_profit!=null?fmt(a.take_profit):"取消"}`);
+      const mp = [];
+      if (a.limit_price!=null) mp.push(`新价 ${fmt(a.limit_price)}`);
+      if (a.qty!=null) mp.push(`新量 ${a.qty} 股`);
+      parts.push(`订单#${a.order_id ?? "?"}${mp.length ? " " + mp.join(" / ") : ""}`);
     }
+    if (a.extra_calls) parts.push(a.extra_calls);
     if (a.action==="cancel") parts.push(`order_id=${esc(a.order_id ?? "all")}`);
     const rej = a.accepted === false;
     html.push(`<div class="fi ${esc(a.action)}${rej?" rejected":""}">
@@ -581,7 +585,7 @@ function renderFeed(){
         <span class="qty">${esc(parts.join(" · "))}</span>${rej?'<span class="tag" style="background:rgba(239,68,68,.25);color:#fca5a5">被拒</span>':""}
         <span class="lat">${a.latency_s!=null?a.latency_s+"s":""}</span></div>
       <div class="reason">${esc(a.reason||"")}</div>
-      <div class="msg${rej?" rej":""}">${esc(a.env_msg||"")}</div>
+      <div class="msg${(rej || /✗|被拒绝|失败|错误/.test(a.env_msg||""))?" rej":""}">${esc(a.env_msg||"")}</div>
       ${toolHtml(a)}${reasonHtml(a)}
     </div>`);
   }

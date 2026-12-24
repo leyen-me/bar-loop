@@ -253,12 +253,16 @@ class Exchange:
         return total
 
     def _check_entry_bp(self, new_qty_signed, ref_price, close, exclude_id=None):
-        notional = abs(new_qty_signed) * ref_price + self._pending_entry_notional(close, exclude_id)
+        pending = self._pending_entry_notional(close, exclude_id)
+        notional = abs(new_qty_signed) * ref_price + pending
         limit = self.max_leverage * self.equity(close)
         if notional > limit + 1e-9:
+            avail = max(0.0, limit - pending - abs(self.signed_qty()) * close)
+            hint = f"按现价约最多可新开 {int(avail // close)} 股" if ref_price else ""
             return (f"超出购买力：本单及在途开仓挂单合计名义金额 ${notional:,.2f}"
                     f"（成交后净头寸 {new_qty_signed:+d} 股，参考价 ${ref_price}），"
-                    f"上限 ${limit:,.2f}（{self.max_leverage:g} × 权益）")
+                    f"上限 ${limit:,.2f}（{self.max_leverage:g} × 权益）；"
+                    f"剩余购买力约 ${avail:,.2f}，{hint}（可先 reduce_only 减仓、或改小 qty）")
         return None
 
     def place_order(self, side, order_type, qty, price=None, stop_loss=None, take_profit=None,
@@ -473,4 +477,13 @@ class Exchange:
                 if o["status"] == "working" and o["type"] == "market":
                     extra.append("下一根开盘成交")
                 lines.append(f"  #{o['id']} {self._ord_label(o)}" + (f"（{'；'.join(extra)}）" if extra else ""))
+        # 购买力（净头寸占用 + 在途开仓挂单占用，reduce_only 保护单不占额度）
+        used_pos = abs(self.signed_qty()) * price
+        used_pending = sum(o["qty"] * (o["price"] or price) for o in self.working_orders())
+        limit = self.max_leverage * eq
+        avail = max(0.0, limit - used_pos - used_pending)
+        lines.append(
+            f"购买力：上限 ${limit:,.2f}（{self.max_leverage:g}×权益）｜已占用 ${used_pos + used_pending:,.2f}"
+            f"（净头寸 ${used_pos:,.2f} + 在途挂单 ${used_pending:,.2f}）｜剩余 ${avail:,.2f}（按现价约可新开 {int(avail // price) if price else 0} 股）"
+        )
         return "\n".join(lines)

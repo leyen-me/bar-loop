@@ -38,7 +38,13 @@ def _summarize_tools(tool_log, final_text):
     mut = [t for t in tool_log if t["name"] in ("place_order", "modify_order", "cancel_order", "cancel_all", "close_position")]
     if not mut:
         return {"action": "hold", "reason": (final_text or "观望").strip()[:300]}, True, "hold"
-    first = mut[0]
+
+    def _ok(t):
+        return not (t["result"] or "").startswith(("被拒绝", "失败", "错误"))
+
+    # 主决策优先取“成功”的那次调用；全部失败时才取第一次（卡片显示被拒）
+    good = [t for t in mut if _ok(t)]
+    first = good[0] if good else mut[0]
     try:
         a = json.loads(first["arguments"]) if isinstance(first["arguments"], str) else dict(first["arguments"])
     except Exception:
@@ -69,8 +75,15 @@ def _summarize_tools(tool_log, final_text):
         dec["action"] = "close"
         if a.get("qty") is not None:
             dec["qty"] = a.get("qty")
-    ok = all(not (t["result"] or "").startswith(("被拒绝", "失败", "错误")) for t in mut)
-    msg = "；".join((t["result"] or "").replace("\n", " ")[:200] for t in mut)
+    ok = _ok(first)
+    parts = []
+    for t in mut:
+        prefix = "" if _ok(t) else "✗ "
+        parts.append(prefix + (t["result"] or "").replace("\n", " ")[:200])
+    msg = "；".join(parts)
+    if len(mut) > 1:
+        n_bad = sum(1 for t in mut if not _ok(t))
+        dec["extra_calls"] = f"{len(mut) - 1} 次其他操作" + (f"（其中 {n_bad} 次被拒）" if n_bad else "")
     return dec, ok, msg
 
 
