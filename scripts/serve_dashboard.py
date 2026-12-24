@@ -170,6 +170,45 @@ def recorded_chat(run_dir, decisions):
     return chat
 
 
+_MARKET_CACHE = {}
+
+
+def _market_bars(date, tf):
+    """本地行情 CSV 中该交易日的完整 K 线，让图表不依赖 agent 首根决策即可出图。"""
+    if not date or tf in (None, ""):
+        return []
+    try:
+        tf = int(tf)
+    except (TypeError, ValueError):
+        return []
+    fname = "SPY_1m_intraday.csv" if tf == 1 else f"SPY_{tf}m_intraday.csv"
+    path = os.path.join(PROJECT_ROOT, "data", fname)
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return []
+    key = (path, mtime, date)
+    if key in _MARKET_CACHE:
+        return _MARKET_CACHE[key]
+    bars = []
+    try:
+        with open(path, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                et = r.get("datetime_et") or ""
+                if et[:10] != date:
+                    continue
+                bars.append({
+                    "time": et[11:16], "datetime": et,
+                    "open": float(r["open"]), "high": float(r["high"]), "low": float(r["low"]),
+                    "close": float(r["close"]), "volume": int(r["volume"]),
+                })
+    except (OSError, KeyError, ValueError):
+        return []
+    _MARKET_CACHE.clear()
+    _MARKET_CACHE[key] = bars
+    return bars
+
+
 def load_run(runs_dir, name):
     run_dir = os.path.join(runs_dir, name)
     dec = _read_jsonl(os.path.join(run_dir, "decisions.jsonl"))
@@ -225,12 +264,20 @@ def load_run(runs_dir, name):
         "pct_used": round(ctx_cur / ctx_limit * 100, 3) if ctx_limit else 0,
         "cum_prompt_tokens": ctx_cum,
     }
+    parts = name.split("_", 2)
+    run_date = (meta or {}).get("date") or (parts[0] if parts and len(parts[0]) == 10 and parts[0][4] == "-" else None)
+    run_tf = ((meta or {}).get("params") or {}).get("timeframe")
+    if run_tf is None and len(parts) > 1 and parts[1].endswith("m") and parts[1][:-1].isdigit():
+        run_tf = int(parts[1][:-1])
+    day_bars = _market_bars(run_date, run_tf)
+
     return {
         "context": context,
         "chat": recorded_chat(run_dir, dec),
         "name": name,
         "status": "finished" if meta else "running",
         "bars": bars,
+        "day_bars": day_bars,
         "equity": equity,
         "actions": actions,
         "position": (last_state or {}).get("position"),

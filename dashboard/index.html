@@ -381,6 +381,10 @@ async function selectRun(name){
 /* ---------------- render ---------------- */
 function capital(){ return (state && state.meta && state.meta.params && state.meta.params.capital) || 10000; }
 function lastClose(){ return state && state.bars.length ? state.bars[state.bars.length-1].close : null; }
+/* 图表用本地行情 CSV 的当日完整 K 线（day_bars），没有时退回已决策 K 线 */
+function chartBars(){ return (state && state.day_bars && state.day_bars.length) ? state.day_bars : ((state && state.bars) || []); }
+/* 当前回放位置：已决策的最后一根；尚未决策时指向第一根 */
+function currentBarIndex(){ const cb = chartBars(), n = (state && state.bars ? state.bars.length : 0); return Math.max(0, Math.min(cb.length - 1, n - 1)); }
 
 function render(){
   if (!state) return;
@@ -391,14 +395,15 @@ function render(){
   const pnl = eq - cap;
   const pct = pnl / cap * 100;
   const bars = state.bars || [];
-  const total = state.total_bars || (m.num_trades!==undefined ? bars.length : null);
+  const dayBars = state.day_bars || [];
+  const total = state.total_bars || dayBars.length || (m.num_trades!==undefined ? bars.length : null);
 
 
   // header
   const pos = state.position;
-  $("metaLine").textContent = `运行：${state.name} · 周期 ${tf}m · 已推送 ${bars.length}${total?" / "+total:""} 根 K 线`
+  $("metaLine").textContent = `运行：${state.name} · 周期 ${tf}m · 已决策 ${bars.length}${total?" / "+total:""} 根 K 线`
     + (state.meta ? ` · 模型 ${state.meta.provider}/${state.meta.model} · 耗时 ${state.meta.elapsed_s}s` : " · 模型推理中");
-  const latest = bars[bars.length - 1];
+  const latest = bars[bars.length - 1] || dayBars[0];
   $("lastPrice").textContent = latest ? "$" + fmt(latest.close) : "—";
   $("barQuote").textContent = latest ? `${latest.time} ET　开 ${fmt(latest.open)}　高 ${fmt(latest.high)}　低 ${fmt(latest.low)}` : "等待第一根 K 线";
   $("feedHint").textContent = `${state.actions.length} 条`;
@@ -464,7 +469,7 @@ function render(){
   renderSummary();
 }
 function inferTf(){
-  const b = state && state.bars;
+  const b = chartBars();
   if (b && b.length>=2){
     const [h1,m1] = b[0].time.split(":").map(Number), [h2,m2] = b[1].time.split(":").map(Number);
     return (h2*60+m2) - (h1*60+m1) || 3;
@@ -549,7 +554,7 @@ function tradeMarkers(bars){
 
 /* 盈亏比矩形数据：已平仓用 trades.csv（开仓时的初始止盈/止损），运行中的持仓用当前保护单 */
 function buildRRRects(bars, idxByTime){
-  const rects = []; const lastI = bars.length - 1;
+  const rects = []; const lastI = currentBarIndex();
   const tradedEntries = new Set();
   for (const t of (state.trades || [])){
     const iE = idxByTime[t.entry_time]; if (iE === undefined) continue;
@@ -668,9 +673,9 @@ function initMarket(){
 }
 
 function showBar(m){
-  const bars = state.bars;
+  const bars = chartBars();
   const hover = m.hover != null && m.hover >= 0 && m.hover < bars.length;
-  const i = hover ? m.hover : bars.length-1;
+  const i = hover ? m.hover : currentBarIndex();
   const b = bars[i];
   if (!b) return;
   $("lastPrice").textContent = "$"+fmt(b.close);
@@ -686,7 +691,7 @@ function showBar(m){
 }
 
 function drawPrice(){
-  const bars = state.bars || [];
+  const bars = chartBars();
   if (!bars.length){
     if (market) market.chart.remove();
     market = null;
@@ -723,7 +728,10 @@ function drawPrice(){
     m.orders.push(m.candles.createPriceLine({price:+o.price,color:"#e3b776",lineWidth:1,lineStyle:LightweightCharts.LineStyle.Dashed,
       title:`#${o.id} ${o.side>0?"买":"卖"}${o.reduce_only?"减仓":""}${o.type==="limit"?"限价":"触发"} ×${o.qty}`,axisLabelVisible:true}));
   }
-  if (!oldCount) latestBars();
+  if (!oldCount){
+    if (state.day_bars && state.day_bars.length) scale.fitContent();
+    else latestBars();
+  }
   else if (prior){
     const shift = prior.to >= oldCount-1 ? bars.length-oldCount : 0;
     scale.setVisibleLogicalRange({from:prior.from+shift,to:prior.to+shift});
