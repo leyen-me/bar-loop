@@ -131,7 +131,8 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const ACTION_LABEL = {hold:"观望", buy:"市价买入", sell:"市价卖出", buy_limit:"限价买入", sell_limit:"限价卖出",
-  close:"平仓", modify:"改保护单", cancel:"撤单"};
+  buy_stop:"突破买入(stop)", sell_stop:"触发卖出(stop)", place:"下单",
+  close:"平仓", modify:"改单", cancel:"撤单"};
 const EXIT_LABEL = {manual:"手动平仓", stop_loss:"止损", take_profit:"止盈", eod:"收盘强平"};
 
 let state = null;
@@ -231,6 +232,10 @@ function render(){
   } else if (state.pending && state.pending.type === "limit"){
     const p = state.pending;
     posSub = `挂单 #${p.id} ${p.side>0?"买":"卖"} ${p.qty} @ ${fmt(p.limit_price)}`;
+  }
+  if (state.orders && state.orders.length){
+    const ords = state.orders.map(o => `#${o.id} ${o.side>0?"买":"卖"}${o.reduce_only?"(减)":""} ${o.type==="limit"?"限价":"stop"} ${o.qty}@${fmt(o.price)}`);
+    posSub = (state.position ? posSub + " · " : "") + `挂单 ${state.orders.length} 笔: ` + ords.slice(0, 2).join("；") + (ords.length > 2 ? ` 等` : "");
   }
   const nTrades = m.num_trades !== undefined ? m.num_trades : (state.trades ? state.trades.length : 0);
   const winRate = m.win_rate_pct != null ? fmt(m.win_rate_pct,1)+"%" : "—";
@@ -351,7 +356,13 @@ function drawPrice(tf){
     if (pos.take_profit!=null) lines.push({p:pos.take_profit, c:"#22c55e", label:"止盈 "+fmt(pos.take_profit)});
     lines.push({p:pos.entry_price, c:"#94a3b8", label:"开仓 "+fmt(pos.entry_price)});
   }
-  if (state.pending && state.pending.type==="limit"){
+  if (state.orders && state.orders.length){
+    for (const o of state.orders){
+      if (pos && (o.role === "stop_loss" || o.role === "take_profit")) continue; // 已由持仓止损/止盈线表示
+      lines.push({p:o.price, c: o.type==="limit" ? "#38bdf8" : (o.reduce_only ? "#f59e0b" : "#a78bfa"),
+        label:`#${o.id} ${o.side>0?"买":"卖"}${o.reduce_only?"减":""}${o.type==="limit"?"限价":"stop"} ${fmt(o.price)}`});
+    }
+  } else if (state.pending && state.pending.type==="limit"){
     const p = state.pending;
     lines.push({p:p.limit_price, c:"#38bdf8", label:`限价单#${p.id} ${p.side>0?"买":"卖"} ${fmt(p.limit_price)}`});
   }
@@ -545,7 +556,7 @@ function renderFeed(){
       html.push(`<div class="fi hold">
         <div class="row"><span class="t">${esc(a.time)}</span><span>观望</span><span class="r" title="${esc(a.reason)}">${esc(a.reason||"—")}</span>
         <span class="lat">${a.latency_s!=null?a.latency_s+"s":""}</span></div>
-        ${a.reasoning?`<details data-k="${a.idx}"${openReasons.has(a.idx)?" open":""}><summary>思考过程</summary><pre>${esc(a.reasoning)}</pre></details>`:""}
+        ${reasonHtml(a)}${toolHtml(a)}
       </div>`);
       continue;
     }
@@ -571,17 +582,28 @@ function renderFeed(){
         <span class="lat">${a.latency_s!=null?a.latency_s+"s":""}</span></div>
       <div class="reason">${esc(a.reason||"")}</div>
       <div class="msg${rej?" rej":""}">${esc(a.env_msg||"")}</div>
-      ${a.reasoning?`<details data-k="${a.idx}"${openReasons.has(a.idx)?" open":""}><summary>思考过程</summary><pre>${esc(a.reasoning)}</pre></details>`:""}
+      ${toolHtml(a)}${reasonHtml(a)}
     </div>`);
   }
   el.innerHTML = html.join("");
+}
+function toolHtml(a){
+  if (!a.tools || !a.tools.length) return "";
+  const txt = a.tools.map((t,k)=>`[${k+1}] ${t.name}(${t.arguments})\n    → ${t.result}`).join("\n");
+  const key = "t" + a.idx;
+  return `<details data-k="${key}"${openReasons.has(key)?" open":""}><summary>工具调用 (${a.tools.length})</summary><pre>${esc(txt)}</pre></details>`;
+}
+function reasonHtml(a){
+  if (!a.reasoning) return "";
+  const key = "r" + a.idx;
+  return `<details data-k="${key}"${openReasons.has(key)?" open":""}><summary>思考过程</summary><pre>${esc(a.reasoning)}</pre></details>`;
 }
 /* 记住哪些“思考过程”是展开的，实时刷新时不会被自动收起 */
 const openReasons = new Set();
 $("feed").addEventListener("toggle", ev => {
   const d = ev.target;
   if (d && d.tagName === "DETAILS" && d.dataset.k !== undefined){
-    const k = Number(d.dataset.k);
+    const k = d.dataset.k;
     if (d.open) openReasons.add(k); else openReasons.delete(k);
   }
 }, true);

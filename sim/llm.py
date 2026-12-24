@@ -47,8 +47,11 @@ class LLMClient:
         self.timeout = timeout
         self.max_retries = max_retries
 
-    def chat(self, messages, max_tokens=None, temperature=None):
-        """调用 /chat/completions，返回 {content, reasoning, usage, latency_s, finish_reason}。"""
+    def chat(self, messages, max_tokens=None, temperature=None, tools=None, tool_choice=None):
+        """调用 /chat/completions，返回 {content, reasoning, tool_calls, usage, latency_s, finish_reason}。
+
+        tools: OpenAI 工具 schema 列表；传入后模型可以返回 tool_calls（[{id, name, arguments}]）。
+        """
         body = {
             "model": self.model,
             "messages": messages,
@@ -56,6 +59,9 @@ class LLMClient:
             "max_tokens": self.max_tokens if max_tokens is None else max_tokens,
             "stream": False,
         }
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = tool_choice or "auto"
         data = json.dumps(body).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         if self.api_key:
@@ -69,9 +75,18 @@ class LLMClient:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     payload = json.loads(resp.read().decode("utf-8"))
                 msg = payload["choices"][0]["message"]
+                tool_calls = []
+                for tc in (msg.get("tool_calls") or []):
+                    fn = tc.get("function") or {}
+                    tool_calls.append({
+                        "id": tc.get("id") or f"call_{len(tool_calls)}",
+                        "name": fn.get("name") or "",
+                        "arguments": fn.get("arguments") or "{}",
+                    })
                 return {
                     "content": msg.get("content") or "",
                     "reasoning": msg.get("reasoning_content") or msg.get("reasoning") or "",
+                    "tool_calls": tool_calls,
                     "usage": payload.get("usage") or {},
                     "finish_reason": payload["choices"][0].get("finish_reason"),
                     "latency_s": round(time.time() - t0, 2),

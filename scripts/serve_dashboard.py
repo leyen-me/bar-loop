@@ -129,6 +129,11 @@ def _short_action(d):
         "reasoning": (d.get("reasoning") or "")[:6000],
         "latency_s": d.get("latency_s"),
         "retry_used": d.get("retry_used", False),
+        "tool_steps": d.get("tool_steps"),
+        "tools": [
+            {"name": t.get("name"), "arguments": str(t.get("arguments") or "")[:400], "result": str(t.get("result") or "")[:400]}
+            for t in (d.get("tools") or [])
+        ],
     }
     return action
 
@@ -183,6 +188,7 @@ def load_run(runs_dir, name):
         "actions": actions,
         "position": (last_state or {}).get("position"),
         "pending": (last_state or {}).get("pending"),
+        "orders": (last_state or {}).get("orders") or [],
         "cash": (last_state or {}).get("cash"),
         "equity_last": final_equity if final_equity is not None else (last_state or {}).get("equity"),
         "total_bars": total_bars,

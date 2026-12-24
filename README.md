@@ -14,16 +14,21 @@ trading/
 │   ├── SPY_15m_intraday.csv
 │   └── SPY_daily.csv
 ├── sim/                           # LLM 模拟盘
-│   ├── env.py                     #   逐 bar 撮合环境 + 数据加载
-│   ├── llm.py                     #   OpenAI 兼容客户端（标准库）
-│   └── prompt.py                  #   提示词构造 / 决策解析 / 复盘提示词
+│   ├── env.py                     #   v1 逐 bar 撮合环境 + 数据加载
+│   ├── exchange.py                #   v2 交易所：市价/限价/止损单、改单撤单、加仓减仓反手、OCO
+│   ├── tools.py                   #   v2 tool-call 工具定义与执行（get_bars/place_order/modify_order/...）
+│   ├── prompt.py                  #   v1 提示词 / 决策解析 / 复盘提示词
+│   ├── prompt_agent.py            #   v2 agent 提示词
+│   ├── metrics.py                 #   绩效指标（胜率、盈亏比、夏普率等）
+│   └── llm.py                     #   OpenAI 兼容客户端（标准库，支持 tools / tool_calls）
 ├── dashboard/
 │   └── index.html                 # 实时看板前端（纯静态单文件，无外部依赖）
 ├── scripts/                       # 数据下载 / 合成 / 模拟盘 / 看板入口
 │   ├── download_spy_1m.py
 │   ├── download_spy_daily.py
 │   ├── resample_spy.py
-│   ├── run_sim.py
+│   ├── run_sim.py                 #   v1 单日模拟盘（每根 bar 一次 JSON 决策，无工具调用）
+│   ├── run_agent.py               #   v2 单日模拟盘：真正的 tool-call agent
 │   ├── run_loop.py                #   经验回灌循环：反复重做同一交易日直到达标
 │   ├── write_summary.py           #   用已有产物重新生成收盘复盘（不重跑交易）
 │   └── serve_dashboard.py
@@ -123,6 +128,36 @@ python -m unittest discover -s tests                        # 撮合规则单测
 | `meta.json` | 参数、指标、token 用量、耗时 |
 
 > 复盘由推理模型生成，会先消耗大量 reasoning token；提示词已限制篇幅（约 1200~1800 字），`max_tokens` 给到 16384。若 `summary.md` 被截断，可用 `python scripts/write_summary.py --run runs/<dir>` 只重新生成复盘，不重跑交易。
+
+## v2：tool-call agent（`scripts/run_agent.py`）
+
+v1 的 agent 每根 bar 只能返回一个 JSON 指令（`run_sim.py`）；v2 改成真正的 function calling：每根 bar 收盘后 agent 在一个多轮工具循环里自主决策，直到它不再调用工具为止（上限 `--max-tool-steps`，默认 8 轮）。
+
+```powershell
+python scripts/run_agent.py --date 2023-12-01
+python scripts/run_agent.py --date 2023-12-01 --experience-file runs/..._loop/experience.md
+```
+
+可用工具（`sim/tools.py`）：
+
+| 工具 | 作用 |
+|---|---|
+| `get_bars(timeframe, count, offset)` | 查询 1m/3m/5m/15m 已完成 K 线（按当前时刻严格截断，不含未来） |
+| `place_order(order_type, side, qty, price?, stop_loss?, take_profit?, reduce_only?, reason)` | 市价/限价/止损单；开仓单可附带 OCO 止损止盈；`reduce_only` 用于止损、分批止盈 |
+| `modify_order(order_id, price?, qty?)` | 改未成交挂单的价格/数量 |
+| `cancel_order(order_id)` / `cancel_all()` | 撤单（OCO 同组一并撤） |
+| `close_position(qty?, reason)` | 市价平全部或部分持仓 |
+| `get_state()` | 查看账户、持仓、全部挂单 |
+
+交易所规则（`sim/exchange.py`，与 v1 的关键区别）：
+- **净头寸制**：同向成交加仓摊均价，反向成交先平仓、剩余反手；可自由加仓、分批减仓、分批止盈、反手。
+- 订单：`market`（下一根开盘 ±0.01 滑点）、`limit`（限价，跳空穿越按更优开盘价）、`stop`（触及触发价后按市价 + 滑点，可做止损或突破入场）。
+- 保护单：开仓附带 `stop_loss/take_profit` 成交后生成 OCO（一腿成交/撤销另一腿自动撤），从成交的下一根起生效；也可手动下 `reduce_only` 的 stop / limit 单。同一根内止损优先。
+- 挂单可随时 `modify_order` / `cancel_order`；全部当日有效，15:59 未成交自动撤销、持仓按收盘价 ±0.01 强平。
+- 购买力：净头寸名义金额 + 在途开仓挂单名义金额 ≤ 2 × 权益；手续费每次成交 max($1, $0.005/股)。
+- 每笔减仓记一条成交记录（`trades.csv`），手续费按股数分摊到各笔。
+
+产物与 v1 相同（`runs/<date>_<tf>m_<model>_agent/`），看板直接支持：`decisions.jsonl` 里含完整工具调用记录（前端“工具调用”可展开），`state.orders` 展示全部挂单。规则单测：`tests/test_exchange.py`（`python -m unittest discover -s tests`）。
 
 ## 经验回灌循环（`scripts/run_loop.py`）
 

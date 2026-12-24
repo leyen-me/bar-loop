@@ -1,0 +1,291 @@
+# -*- coding: utf-8 -*-
+"""v2 单日模拟盘：真正的 tool-call agent（function calling），自主控制仓位与订单。
+
+每个 bar 收盘后，agent 在一个多轮工具循环里自由决策（查行情、下单、改单、撤单、加减仓、反手、分批平仓），
+直到它停止调用工具并给出说明；最后在所有工具结果的基础上收盘、强平、统计指标并写复盘。
+
+用法：
+    python scripts/run_agent.py --date 2023-12-01
+    python scripts/run_agent.py --date 2023-12-01 --experience-file runs/..._loop/experience.md
+产物（默认 runs/<date>_<tf>m_<model>_agent/）：decisions.jsonl / trades.csv / equity.csv / summary.md / meta.json
+"""
+import argparse
+import csv
+import json
+import os
+import sys
+import time
+from types import SimpleNamespace
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, PROJECT_ROOT)
+
+from sim.env import DATA_DIR, Dataset  # noqa: E402
+from sim.exchange import Exchange  # noqa: E402
+from sim.llm import DEFAULT_MODEL, LLMClient  # noqa: E402
+from sim.metrics import compute_metrics  # noqa: E402
+from sim.prompt import build_day_context, build_summary_messages  # noqa: E402
+from sim.prompt_agent import build_agent_bar_prompt, build_agent_system_prompt  # noqa: E402
+from sim.tools import TOOL_SCHEMAS, BarProvider, ToolBox  # noqa: E402
+
+TRADE_COLS = ["no", "side", "qty", "entry_time", "entry_price", "exit_time", "exit_price",
+              "exit_reason", "stop_loss", "take_profit", "gross_pnl", "fees", "net_pnl"]
+MUTATING = ("place_order", "modify_order", "cancel_order", "cancel_all", "close_position")
+
+
+def _summarize_tools(tool_log, final_text):
+    """把一根 bar 内的工具调用映射成看板/复盘用的 decision 结构（兼容 v1 字段）。"""
+    mut = [t for t in tool_log if t["name"] in ("place_order", "modify_order", "cancel_order", "cancel_all", "close_position")]
+    if not mut:
+        return {"action": "hold", "reason": (final_text or "观望").strip()[:300]}, True, "hold"
+    first = mut[0]
+    try:
+        a = json.loads(first["arguments"]) if isinstance(first["arguments"], str) else dict(first["arguments"])
+    except Exception:
+        a = {}
+    name = first["name"]
+    dec = {"reason": str(a.get("reason") or final_text or "")[:300]}
+    if name == "place_order":
+        ot = str(a.get("order_type", "")).lower()
+        side = str(a.get("side", "")).lower()
+        dec["action"] = {"market": side, "limit": f"{side}_limit", "stop": f"{side}_stop"}.get(ot, "place")
+        for k in ("qty", "price", "stop_loss", "take_profit"):
+            if a.get(k) is not None:
+                dec[k if k != "price" else "limit_price"] = a[k]
+    elif name == "modify_order":
+        dec["action"] = "modify"
+        dec["order_id"] = a.get("order_id")
+        if a.get("price") is not None:
+            dec["limit_price"] = a.get("price")
+        if a.get("qty") is not None:
+            dec["qty"] = a.get("qty")
+    elif name == "cancel_order":
+        dec["action"] = "cancel"
+        dec["order_id"] = a.get("order_id")
+    elif name == "cancel_all":
+        dec["action"] = "cancel"
+        dec["order_id"] = "all"
+    elif name == "close_position":
+        dec["action"] = "close"
+        if a.get("qty") is not None:
+            dec["qty"] = a.get("qty")
+    ok = all(not (t["result"] or "").startswith(("被拒绝", "失败", "错误")) for t in mut)
+    msg = "；".join((t["result"] or "").replace("\n", " ")[:200] for t in mut)
+    return dec, ok, msg
+
+
+def main():
+    ap = argparse.ArgumentParser(description="单日 tool-call agent 模拟盘")
+    ap.add_argument("--date", required=True)
+    ap.add_argument("--timeframe", type=int, default=3)
+    ap.add_argument("--model", default=None, help=f"模型（默认 {DEFAULT_MODEL}）")
+    ap.add_argument("--capital", type=float, default=10000.0)
+    ap.add_argument("--out", default=None, help="输出目录（默认 runs/<date>_<tf>m_<model>_agent）")
+    ap.add_argument("--max-tool-steps", type=int, default=8, help="每根 K 线最多几轮工具调用")
+    ap.add_argument("--recent", type=int, default=20, help="上下文里最近 K 线根数")
+    ap.add_argument("--max-tokens", type=int, default=4096)
+    ap.add_argument("--temperature", type=float, default=0.0)
+    ap.add_argument("--timeout", type=float, default=300.0)
+    ap.add_argument("--max-bars", type=int, default=0, help="调试用：只跑前 N 根（0=全天）")
+    ap.add_argument("--experience-file", default=None)
+    ap.add_argument("--no-summary", action="store_true")
+    args = ap.parse_args()
+
+    date, tf = args.date, args.timeframe
+    ds = Dataset(tf=tf)
+    bars_all = ds.day(date)
+    n = len(bars_all) if not args.max_bars else min(len(bars_all), args.max_bars)
+    bars = bars_all[:n]
+
+    probe = LLMClient(model=args.model)
+    model_id, provider = probe.model, probe.provider
+    out_dir = args.out or os.path.join(PROJECT_ROOT, "runs", f"{date}_{tf}m_{model_id}_agent")
+    os.makedirs(out_dir, exist_ok=True)
+    llm = LLMClient(model=args.model, temperature=args.temperature, max_tokens=args.max_tokens, timeout=args.timeout)
+
+    experience = None
+    if args.experience_file and os.path.exists(args.experience_file):
+        with open(args.experience_file, encoding="utf-8") as f:
+            experience = f.read().strip() or None
+        if experience:
+            with open(os.path.join(out_dir, "experience_in.md"), "w", encoding="utf-8") as f:
+                f.write(experience + "\n")
+
+    ex = Exchange(bars, capital=args.capital)
+    toolbox = ToolBox(ex, BarProvider(), tf_minutes=tf)
+    day_ctx = build_day_context(ds, date, bars)
+    system_prompt = build_agent_system_prompt(day_ctx, tf=tf, n_bars=len(bars), experience=experience, capital=args.capital)
+
+    print(f"=== [tool-call agent] {date} | SPY {tf}m | {n} 根 K 线 | 初始 ${args.capital:,.0f} | "
+          f"{provider}/{model_id} | 经验注入: {'是' if experience else '否'} ===", flush=True)
+    print(f"输出目录: {out_dir}", flush=True)
+
+    f_dec = open(os.path.join(out_dir, "decisions.jsonl"), "w", encoding="utf-8")
+    equity_rows, actions, notes = [], [], []
+    total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
+    t_start = time.time()
+
+    def snapshot_state(state_idx, bar):
+        sl = tp = None
+        for o in ex.working_orders(reduce_only=True):
+            if o["role"] == "stop_loss" and o["type"] == "stop":
+                sl = o["price"]
+            elif o["role"] == "take_profit" and o["type"] == "limit":
+                tp = o["price"]
+        pos = None
+        if ex.pos is not None:
+            pos = {"side": ex.pos["side"], "qty": ex.pos["qty"], "entry_price": ex.pos["avg_price"],
+                   "entry_time": ex.pos["opened_time"], "stop_loss": sl, "take_profit": tp}
+        ws = ex.working_orders()
+        pending = None
+        if ws:
+            o = ws[0]
+            pending = {"id": o["id"], "type": o["type"], "side": o["side"], "qty": o["qty"],
+                       "limit_price": o["price"], "reduce_only": o["reduce_only"], "role": o["role"]}
+        orders = [{"id": o["id"], "type": o["type"], "side": o["side"], "qty": o["qty"], "price": o["price"],
+                   "reduce_only": o["reduce_only"], "role": o["role"], "status": o["status"]} for o in ws]
+        return {"cash": round(ex.cash, 2), "equity": round(ex.equity(bar["close"]), 2),
+                "position": pos, "pending": pending, "orders": orders}
+
+    try:
+        for i, bar in enumerate(bars):
+            events = ex.process_bar(i, bar)
+            eq = ex.equity(bar["close"])
+            equity_rows.append({"datetime_et": bar["et"], "time": bar["time"], "close": bar["close"],
+                                "cash": round(ex.cash, 2), "position_qty": ex.signed_qty(),
+                                "equity": round(eq, 2), "realized_pnl": round(ex.realized, 2)})
+
+            if i == n - 1:
+                for e in events:
+                    print(f"[{i + 1:03d}/{n}] {bar['time']} 事件: {e}", flush=True)
+                settle_ev = ex.settle_at_close(i, bar)
+                for e in settle_ev:
+                    print(f"[{i + 1:03d}/{n}] {bar['time']} 收盘: {e}", flush=True)
+                equity_rows[-1].update({"cash": round(ex.cash, 2), "position_qty": 0,
+                                        "equity": round(ex.cash, 2), "realized_pnl": round(ex.realized, 2)})
+                break
+
+            user_prompt = build_agent_bar_prompt(ex, bars, i, tf, notes, events, recent_n=args.recent)
+            messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}]
+            tool_log, reasoning_parts, final_text = [], [], ""
+            bar_lat = 0.0
+            bar_usage = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
+            steps_used = 0
+            for step in range(args.max_tool_steps):
+                resp = llm.chat(messages, tools=TOOL_SCHEMAS, tool_choice="auto")
+                steps_used += 1
+                bar_lat += resp["latency_s"]
+                if resp.get("reasoning"):
+                    reasoning_parts.append(resp["reasoning"])
+                u = resp.get("usage") or {}
+                bar_usage["prompt_tokens"] += u.get("prompt_tokens", 0) or 0
+                bar_usage["completion_tokens"] += u.get("completion_tokens", 0) or 0
+                bar_usage["cached_tokens"] += (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0
+                tcs = resp.get("tool_calls") or []
+                assistant = {"role": "assistant", "content": resp.get("content") or ""}
+                if tcs:
+                    assistant["tool_calls"] = [{"id": t["id"], "type": "function",
+                                                "function": {"name": t["name"], "arguments": t["arguments"]}} for t in tcs]
+                messages.append(assistant)
+                if not tcs:
+                    final_text = resp.get("content") or ""
+                    break
+                for tc in tcs:
+                    result = toolbox.execute(tc["name"], tc["arguments"], i, bar)
+                    messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
+                    tool_log.append({"step": step, "name": tc["name"], "arguments": tc["arguments"], "result": result})
+            else:
+                final_text = (final_text or "（达到最大工具步数上限，本根结束）")
+
+            for k in ("prompt_tokens", "completion_tokens", "cached_tokens"):
+                total_usage[k] += bar_usage[k]
+
+            dec, ok, msg = _summarize_tools(tool_log, final_text)
+            state = snapshot_state(i, bar)
+            if dec["action"] != "hold":
+                params = " ".join(f"{k}={dec[k]}" for k in ("qty", "limit_price", "stop_loss", "take_profit", "order_id")
+                                  if dec.get(k) is not None)
+                notes.append(f"{bar['time']} {dec['action']} {params}".strip() + f"｜{msg[:90]}｜理由: {dec.get('reason', '')[:80]}")
+                actions.append({"idx": i, "time": bar["time"], "action": dec["action"], "ok": ok, "msg": msg,
+                                "reason": dec.get("reason", ""), "decision": dec})
+
+            rec = {
+                "idx": i, "time_et": bar["time"], "datetime_et": bar["et"],
+                "bar": {"open": bar["open"], "high": bar["high"], "low": bar["low"], "close": bar["close"], "volume": bar["volume"]},
+                "state": state, "decision": dec, "accepted": ok, "env_msg": msg,
+                "reasoning": "\n---\n".join(reasoning_parts), "raw_content": final_text,
+                "tools": tool_log, "tool_steps": steps_used,
+                "usage": bar_usage, "latency_s": round(bar_lat, 2), "prompt_user": user_prompt,
+            }
+            f_dec.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            f_dec.flush()
+
+            shown = []
+            for t in tool_log:
+                if t["name"] in MUTATING or t["name"] == "cancel_all":
+                    try:
+                        a = json.loads(t["arguments"]) if isinstance(t["arguments"], str) else {}
+                    except Exception:
+                        a = {}
+                    tag = a.get("order_type") or a.get("order_id") or ""
+                    shown.append(f"{t['name']}({a.get('side', '')}{' ' + str(tag) if tag else ''} {a.get('qty', '') or ''})"
+                                 .replace("  ", " ").strip())
+            summary_line = ("；".join(shown) if shown else "hold") + ("" if ok else " (REJECT)")
+            print(f"[{i + 1:03d}/{n}] {bar['time']} c={bar['close']:.2f} eq=${eq:,.2f} | {summary_line} | "
+                  f"steps={steps_used} {bar_lat:.1f}s" + (f" | {'；'.join(events)}" if events else ""), flush=True)
+    finally:
+        f_dec.close()
+
+    elapsed = time.time() - t_start
+    with open(os.path.join(out_dir, "equity.csv"), "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=["datetime_et", "time", "close", "cash", "position_qty", "equity", "realized_pnl"])
+        w.writeheader()
+        w.writerows(equity_rows)
+    with open(os.path.join(out_dir, "trades.csv"), "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=TRADE_COLS)
+        w.writeheader()
+        for t in ex.trades:
+            row = {k: ("" if t.get(k) is None else t.get(k)) for k in TRADE_COLS}
+            w.writerow(row)
+
+    metrics = compute_metrics(ex, equity_rows, bars)
+    print("\n=== 收盘 ===", flush=True)
+    for k, v in metrics.items():
+        print(f"  {k}: {v}", flush=True)
+    print(f"  耗时: {elapsed:.0f}s | prompt {total_usage['prompt_tokens']:,}, completion {total_usage['completion_tokens']:,}", flush=True)
+
+    meta = {
+        "date": date, "symbol": "SPY.US", "provider": provider, "model": model_id, "agent": "tool_call",
+        "params": {"timeframe": tf, "capital": args.capital, "slippage": ex.slippage,
+                   "commission_per_share": ex.commission_per_share, "commission_min": ex.commission_min,
+                   "max_leverage": ex.max_leverage, "temperature": args.temperature, "max_tokens": args.max_tokens,
+                   "recent_bars": args.recent, "max_tool_steps": args.max_tool_steps},
+        "metrics": metrics, "usage": total_usage, "bars": n, "decisions": len(actions),
+        "elapsed_s": round(elapsed, 1), "experience_used": bool(experience),
+    }
+
+    if not args.no_summary:
+        print("\n生成收盘复盘 ...", flush=True)
+        env_like = SimpleNamespace(capital=args.capital, total_fees=ex.total_fees, trades=ex.trades)
+        msgs = build_summary_messages(date, bars, env_like, actions, metrics, tf=tf)
+        try:
+            sresp = llm.chat(msgs, max_tokens=16384)
+            with open(os.path.join(out_dir, "summary.md"), "w", encoding="utf-8") as f:
+                f.write(sresp["content"].strip() + "\n")
+            su = sresp.get("usage") or {}
+            meta["summary"] = {"latency_s": sresp["latency_s"], "usage": su, "max_tokens": 16384}
+            total_usage["prompt_tokens"] += su.get("prompt_tokens", 0) or 0
+            total_usage["completion_tokens"] += su.get("completion_tokens", 0) or 0
+            print(f"复盘已保存 ({sresp['latency_s']:.1f}s, finish={sresp['finish_reason']})", flush=True)
+        except Exception as ex2:
+            print(f"复盘生成失败: {ex2}", flush=True)
+            meta["summary_error"] = str(ex2)
+
+    meta["elapsed_s"] = round(time.time() - t_start, 1)
+    with open(os.path.join(out_dir, "meta.json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+    print(f"全部完成，用时 {meta['elapsed_s']:.0f}s，产物在 {out_dir}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
