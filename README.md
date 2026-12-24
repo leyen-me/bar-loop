@@ -30,6 +30,7 @@ trading/
 │   ├── run_sim.py                 #   v1 单日模拟盘（每根 bar 一次 JSON 决策，无工具调用）
 │   ├── run_agent.py               #   v2 单日模拟盘：真正的 tool-call agent
 │   ├── run_loop.py                #   经验回灌循环：反复重做同一交易日直到达标
+│   ├── run_campaign.py            #   多日战役：逐交易日推进，经验跨日累计
 │   ├── write_summary.py           #   用已有产物重新生成收盘复盘（不重跑交易）
 │   └── serve_dashboard.py
 ├── tests/
@@ -161,6 +162,19 @@ python scripts/run_agent.py --date 2023-12-01 --experience-file runs/..._loop/ex
 - **被动成交通知**：被行情触发的挂单成交（止损、止盈、分批减仓、入场限价/止损单成交）及其 OCO 联动撤销、自动生成保护单等，会在下一根 K 线以 **⚠️【被动成交通知】** 置顶注入 agent 提示词（含成交价、数量、本笔净盈亏、当前持仓/挂单变化），`decisions.jsonl` 的 `notices` 字段同步记录，看板决策卡片上以 ⚡ 行展示。
 
 产物与 v1 相同（`runs/<date>_<tf>m_<model>_agent/`），看板直接支持：`decisions.jsonl` 里含完整工具调用记录（前端“工具调用”可展开），`state.orders` 展示全部挂单。规则单测：`tests/test_exchange.py`（`python -m unittest discover -s tests`）。
+
+## 多日战役（`scripts/run_campaign.py`）
+
+从 `--start` 起逐交易日推进（周末/休市按本地数据自动跳过）：每天内循环“注入累计经验跑一轮 → 复盘 → 提炼并与累计经验合并”，**达标或无交易（空仓）**才进入下一交易日；经验 `experience.md` 跨日累计（≤12 条分组，昨日盘后的教训第二天开盘即生效）。用满 `--max-attempts` 仍未达标则记录后进入下一天。
+
+```powershell
+python scripts/run_campaign.py --start 2023-12-02 --days 5 --max-attempts 15
+# 默认目标：空仓 或（胜率 ≥ 65% 且 盈亏比 ≥ 1.5；只有盈利单无亏损单视为满足）
+```
+
+产物：每次尝试仍是 `runs/<date>_<tf>m_<model>_agent_aNN/`（看板可选看）；战役目录 `runs/_campaign_<tf>m_<model>_agent/` 下有 `experience.md`、`lessons_<date>_aNN.md`、`progress.json`、`campaign_summary.md`。
+
+每日背景新增 **昨日关键位（流动性参考位）**：PDO/PDH/PDL/PDC、昨日振幅与成交量，并提示 PDH/PDL 流动性池、PDO/PDC 跳空回补、昨日 15 分钟摆动高低点。
 
 ## 经验回灌循环（`scripts/run_loop.py`）
 

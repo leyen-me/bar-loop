@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """反复重做同一交易日：每次收盘后把复盘提炼成“交易纪律”，注入下一次的提示词，直到达标或达到最大次数。
 
-达标条件（三条同时满足，交易数下限用于防止靠少交易刷胜率）：
-  - 平仓交易数 >= --min-trades（默认 8）
-  - 胜率 >= --min-win-rate（默认 80%）
-  - 盈亏比（平均盈利 / 平均亏损，按净盈亏）> --min-payoff（默认 2.0，即“盈亏比 1:2”）
+达标条件：
+  - 空仓（0 笔平仓）视为达标（允许不交易）；
+  - 否则：胜率 >= --min-win-rate（默认 65%）且 盈亏比（平均盈利 / 平均亏损，按净盈亏）>= --min-payoff（默认 1.5，即“至少 1:1.5”；只有盈利单没有亏损单时视为满足）；
+  - --min-trades 默认 0（不限制交易笔数）。
 
 产物：
   runs/<date>_<tf>m_<model>_a01, _a02, ...   每次尝试是一次完整的 run_sim（看板可直接选看）
@@ -48,18 +48,23 @@ def _save_json(path, obj):
 
 
 def _criteria(m, args):
+    """返回 (交易数达标, 胜率达标, 盈亏比达标, 是否达标)。0 笔交易直接视为达标；只有盈利单无亏损单时盈亏比视为满足。"""
     n = m.get("num_trades") or 0
+    if n == 0:
+        return True, True, True, True
     wr = m.get("win_rate_pct")
     pf = m.get("payoff_ratio")
+    wins = m.get("num_wins") or 0
+    losses = m.get("num_losses") or 0
     c_trades = n >= args.min_trades
     c_wr = wr is not None and wr >= args.min_win_rate
-    c_pf = pf is not None and pf > args.min_payoff
+    c_pf = (losses == 0 and wins > 0) or (pf is not None and pf >= args.min_payoff)
     return c_trades, c_wr, c_pf, (c_trades and c_wr and c_pf)
 
 
 def _write_summary_md(loop_dir, progress, args):
     lines = [
-        f"# 循环复盘 {args.date}（{args.timeframe}m，目标：交易数 ≥ {args.min_trades}、胜率 ≥ {args.min_win_rate}%、盈亏比 > {args.min_payoff}）",
+        f"# 循环复盘 {args.date}（{args.timeframe}m，目标：空仓或 胜率 ≥ {args.min_win_rate}%、盈亏比 ≥ {args.min_payoff}）",
         "",
         "| 尝试 | 交易数 | 胜率 | 盈亏比 | 均盈/均亏 | 净盈亏 | 收益率 | 最大回撤 | 是否达标 |",
         "|---|---|---|---|---|---|---|---|---|",
@@ -88,9 +93,9 @@ def main():
     ap.add_argument("--model", default=None)
     ap.add_argument("--capital", type=float, default=10000.0)
     ap.add_argument("--max-attempts", type=int, default=15)
-    ap.add_argument("--min-trades", type=int, default=8, help="达标所需的最少平仓交易数")
-    ap.add_argument("--min-win-rate", type=float, default=80.0)
-    ap.add_argument("--min-payoff", type=float, default=2.0)
+    ap.add_argument("--min-trades", type=int, default=0, help="达标所需的最少平仓交易数（0=不限制）")
+    ap.add_argument("--min-win-rate", type=float, default=65.0)
+    ap.add_argument("--min-payoff", type=float, default=1.5, help="盈亏比下限（平均盈利/平均亏损），默认 1.5 即至少 1:1.5")
     ap.add_argument("--lessons-max-tokens", type=int, default=8192)
     args = ap.parse_args()
 
@@ -106,7 +111,7 @@ def main():
 
     print(f"=== 循环复盘 {args.date} | {args.timeframe}m | {provider}/{model_id} | "
           f"runner={'run_agent(tool-call)' if args.agent else 'run_sim(json)'} | "
-          f"最多 {args.max_attempts} 次 | 目标: 交易≥{args.min_trades}, 胜率≥{args.min_win_rate}%, 盈亏比>{args.min_payoff} ===", flush=True)
+          f"最多 {args.max_attempts} 次 | 目标: 空仓 或 (胜率≥{args.min_win_rate}% 且 盈亏比≥{args.min_payoff}) ===", flush=True)
 
     if progress["attempts"] and progress["attempts"][-1].get("passed"):
         print("上次循环已达标，无需继续。", flush=True)

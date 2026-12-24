@@ -52,6 +52,17 @@ def build_day_context(dataset, date, bars):
         )
 
     if prev_daily:
+        y = prev_daily[-1]
+        rng = y["high"] - y["low"]
+        lines.append(
+            "\n### 昨日关键位（流动性参考位）\n"
+            f"昨日（{y['date']}）开盘 PDO {y['open']:.2f}｜最高 PDH {y['high']:.2f}｜最低 PDL {y['low']:.2f}｜收盘 PDC {y['close']:.2f}｜"
+            f"振幅 {rng:.2f}（{rng / y['open'] * 100:.2f}%）｜成交量 {y['volume']:,}\n"
+            "- PDH / PDL 是昨日高点、低点处的买方 / 卖方流动性池所在，常成为今日的流动性目标，或被扫掉后收回形成反转的位置；"
+            "PDO / PDC 与今日开盘形成的跳空缺口也常被回补。\n"
+            "- 判断流动性时优先看：今日价格相对 PDH / PDL / PDC 的位置、是否扫掉这些位置后收回，以及上方“昨日 15 分钟 K 线”的摆动高低点。"
+        )
+    if prev_daily:
         pc = prev_daily[-1]["close"]
         o = bars[0]["open"]
         lines.append(
