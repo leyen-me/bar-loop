@@ -1,0 +1,13 @@
+# 数据文件（体积大，可由 scripts/ 重新生成）
+data/*.csv
+data/*.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 本地环境变量 / 日志
+.env
+*.log
