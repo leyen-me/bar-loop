@@ -7,7 +7,7 @@ def build_agent_system_prompt(day_context, tf=3, n_bars=130, experience=None, ca
     exp_block = ""
     if experience and experience.strip():
         exp_block = (
-            "# 过往经验（来自此前对同一交易日的复盘教训，务必逐条遵守）\n"
+            "# 悟道（你自己从前几轮复盘里悟出的交易心得，请内化于心、据此行事）\n"
             + experience.strip()
             + "\n\n"
         )

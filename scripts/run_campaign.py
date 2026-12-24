@@ -103,6 +103,8 @@ def main():
     ap.add_argument("--min-win-rate", type=float, default=65.0)
     ap.add_argument("--min-payoff", type=float, default=1.5)
     ap.add_argument("--lessons-max-tokens", type=int, default=8192)
+    ap.add_argument("--lessons-style", choices=["wenyan", "wudao"], default="wenyan",
+                    help="悟道心得文风：wenyan=浅近文言（默认），wudao=现代汉语")
     ap.add_argument("--out", default=None, help="战役目录（默认 runs/_campaign_<tf>m_<model>_agent）")
     args = ap.parse_args()
 
@@ -177,7 +179,7 @@ def main():
 
             # 复盘 -> 与累计经验合并
             t_l = time.time()
-            resp = llm.chat(build_lessons_messages(date, summary_text, exp))
+            resp = llm.chat(build_lessons_messages(date, summary_text, exp, style=args.lessons_style))
             lessons = (resp.get("content") or "").strip()
             if not lessons:
                 raise RuntimeError(f"{date} a{k} 经验提炼返回为空（finish={resp.get('finish_reason')}）")

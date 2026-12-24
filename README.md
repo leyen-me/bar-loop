@@ -165,11 +165,14 @@ python scripts/run_agent.py --date 2023-12-01 --experience-file runs/..._loop/ex
 
 ## 多日战役（`scripts/run_campaign.py`）
 
-从 `--start` 起逐交易日推进（周末/休市按本地数据自动跳过）：每天内循环“注入累计经验跑一轮 → 复盘 → 提炼并与累计经验合并”，**达标或无交易（空仓）**才进入下一交易日；经验 `experience.md` 跨日累计（≤12 条分组，昨日盘后的教训第二天开盘即生效）。用满 `--max-attempts` 仍未达标则记录后进入下一天。
+从 `--start` 起逐交易日推进（周末/休市按本地数据自动跳过）：每天内循环“注入累计心得跑一轮 → 复盘 → 提炼并与累计心得融合”，**达标或无交易（空仓）**才进入下一交易日；心得 `experience.md` 跨日累计，昨日盘后的领悟第二天开盘即生效。用满 `--max-attempts` 仍未达标则记录后进入下一天。
+
+经验不是分点规则，而是一段 **“悟道”式心得**：默认浅近文言（`--lessons-style wenyan`，2~5 句、50~140 字，如“势顺则持，势败则走；止损既定，勿数移之；手闲则妄动，妄动则损”），也可选现代汉语第一人称（`--lessons-style wudao`）。每轮把已有心得与本次复盘**融成一段新心得**：点透反复栽跟头的病根与对治之道，而非罗列操作手册；注入 agent 时位于系统提示词的“# 悟道”区块。
 
 ```powershell
 python scripts/run_campaign.py --start 2023-12-02 --days 5 --max-attempts 15
 # 默认目标：空仓 或（胜率 ≥ 65% 且 盈亏比 ≥ 1.5；只有盈利单无亏损单视为满足）
+# 可选：--lessons-style wudao
 ```
 
 产物：每次尝试仍是 `runs/<date>_<tf>m_<model>_agent_aNN/`（看板可选看）；战役目录 `runs/_campaign_<tf>m_<model>_agent/` 下有 `experience.md`、`lessons_<date>_aNN.md`、`progress.json`、`campaign_summary.md`。
@@ -178,23 +181,21 @@ python scripts/run_campaign.py --start 2023-12-02 --days 5 --max-attempts 15
 
 ## 经验回灌循环（`scripts/run_loop.py`）
 
-把同一交易日反复重做：每次收盘后让模型把复盘里的错误提炼成**可迁移的交易纪律**，注入下一次模拟盘的系统提示词，直到指标达标或达到最大尝试次数。
+把同一交易日反复重做：每次收盘后让模型把复盘悟成一段心得，注入下一次模拟盘的系统提示词，直到达标或达到最大尝试次数。
 
 ```powershell
-python scripts/run_loop.py --date 2023-12-01 --max-attempts 15
-# 可选：--min-trades 8 --min-win-rate 80 --min-payoff 2.0
+python scripts/run_loop.py --date 2023-12-01 --agent --max-attempts 15
+# 可选：--min-win-rate 65 --min-payoff 1.5 --lessons-style wenyan|wudao
 ```
 
-达标条件（同时满足）：
-- 平仓交易数 ≥ `--min-trades`（默认 8，防止靠“只做 1 笔蒙对”刷 80% 胜率）
-- 胜率 ≥ `--min-win-rate`（默认 80%）
-- 盈亏比（平均盈利 / 平均亏损，按净盈亏）> `--min-payoff`（默认 2.0，即盈亏比 1:2 以上）
+达标条件：
+- 空仓（0 笔平仓）视为达标；否则 胜率 ≥ `--min-win-rate`（默认 65%）且 盈亏比（平均盈利 / 平均亏损，按净盈亏）≥ `--min-payoff`（默认 1.5，只有盈利单无亏损单视为满足）；`--min-trades` 默认 0 不限笔数。
 
 机制：
-- 每次尝试是一次完整的 `run_sim.py`，输出到 `runs/<date>_<tf>m_<model>_aNN/`（看板里会作为独立运行出现，可直接回看每次的 K 线、决策流、复盘）。已存在的 `_aNN` 会被复用，支持断点续跑。
-- 复盘 → 经验由单独的“交易教练”提示词完成：合并已有经验、去重、总数 ≤ 15 条，并**禁止写入具体价位 / 具体时点行情等事后信息**，只保留“当……应…… / 禁止……”式规则，避免把当天答案直接剧透给下一次。
-  - 注意：即便做了泛化约束，在同一个交易日上反复迭代本质上仍是对这一天的过拟合，达标结果不能代表其他交易日；要验证泛化应换没跑过的日期测试。
-- 循环产物在 `runs/<date>_<tf>m_<model>_loop/`：`experience.md`（当前累计经验，即下一次注入的内容）、`lessons_aNN.md`（每次提炼的教训）、`progress.json`、`loop_summary.md`（进度表）。
+- 每次尝试是一次完整的 `run_agent.py`（`--agent`）或 `run_sim.py`，输出到 `runs/<date>_<tf>m_<model>_agent_aNN/`，看板可直接回看。已存在的 `_aNN` 会被复用，支持断点续跑。
+- 复盘 → 心得由“交易教练”提示词完成：融成一段 2~5 句的悟道式心得（默认浅近文言，禁止编号/列表/小标题），**禁止写入具体价位、具体时点行情等事后信息**，不设精确阈值；仓位三档由系统规定，不在心得里复述。
+  - 注意：在同一个交易日上反复迭代本质上仍是对这一天的过拟合；`run_campaign.py` 的跨日战役才是更接近实盘的检验方式。
+- 循环产物在 `runs/..._agent_loop/`：`experience.md`（当前累计心得）、`lessons_aNN.md`（每次提炼的教训）、`progress.json`、`loop_summary.md`（进度表）。
 
 ## 实时看板
 

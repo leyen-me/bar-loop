@@ -97,6 +97,8 @@ def main():
     ap.add_argument("--min-win-rate", type=float, default=65.0)
     ap.add_argument("--min-payoff", type=float, default=1.5, help="盈亏比下限（平均盈利/平均亏损），默认 1.5 即至少 1:1.5")
     ap.add_argument("--lessons-max-tokens", type=int, default=8192)
+    ap.add_argument("--lessons-style", choices=["wenyan", "wudao"], default="wenyan",
+                    help="悟道心得文风：wenyan=浅近文言（默认），wudao=现代汉语")
     args = ap.parse_args()
 
     probe = LLMClient(model=args.model)
@@ -158,7 +160,7 @@ def main():
 
         # 复盘 -> 经验规则（与已有经验合并）
         t_l = time.time()
-        resp = llm.chat(build_lessons_messages(args.date, summary_text, exp))
+        resp = llm.chat(build_lessons_messages(args.date, summary_text, exp, style=args.lessons_style))
         lessons = (resp.get("content") or "").strip()
         if not lessons:
             raise RuntimeError(f"第 {k} 次经验提炼返回为空（finish={resp.get('finish_reason')}）")
